@@ -1098,7 +1098,7 @@ class Controller:
     def camera_cut_command(self, mode, cut_frames=None):
         if self.camera_cut_session is None or self.camera_cut_project is None:
             raise ValueError("尚未创建CameraCutAuto会话")
-        if mode not in ("probe", "detect", "bake", "verify", "upgrade"):
+        if mode not in ("probe", "detect", "bake", "verify", "upgrade", "repair_rotation"):
             raise ValueError(f"未知CameraCutAuto模式：{mode}")
         mailbox = connection_folder(self.home, self.camera_cut_project)
         mailbox.mkdir(parents=True, exist_ok=True)
@@ -1111,7 +1111,7 @@ class Controller:
         session_options = read_json(self.camera_cut_session / 'camera_cut.json')
         if session_options.get('frame_rate_upgrade'):
             payload.update({key: session_options[key] for key in ('frame_rate_upgrade', 'original_fps', 'target_fps')})
-            if mode == 'upgrade':
+            if mode in ('upgrade', 'repair_rotation'):
                 reports = sorted(self.camera_cut_session.glob('detect_*.json'), key=lambda p: p.stat().st_mtime)
                 if reports:
                     detected = read_json(reports[-1])

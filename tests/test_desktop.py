@@ -258,6 +258,40 @@ def test_physics_bake_tab_is_standalone_tool(tmp_path,monkeypatch):
     window.close()
 
 
+@pytest.mark.parametrize('already_upgraded', [False, True])
+def test_rotation_repair_button_only_queues_a_copy_for_upgraded_sequences(tmp_path, monkeypatch, already_upgraded):
+    monkeypatch.setenv('MMDBRIDGE_HOME', str(tmp_path/'home'))
+    monkeypatch.setattr(Window, 'scan', lambda self: None)
+    app = W.QApplication.instance() or W.QApplication([])
+    window = Window()
+    window.timer.stop()
+    session = tmp_path/'camera_session'
+    atomic_json(session/'detect_01.json', {'candidates':[7176], 'already_upgraded':already_upgraded,
+        'rotation_repair_available':already_upgraded})
+    window.controller.camera_cut_session = session
+    window.camera_cut_stage = 'detect'
+    monkeypatch.setattr(window.controller, 'poll_camera_cut', lambda: {
+        'state':'camera_cut_complete','mode':'detect','message':'detected'})
+    window.poll_camera_cut()
+    assert window.camera_cut_bake_button.isEnabled() is not already_upgraded
+    assert window.camera_rotation_repair_button.isEnabled() is already_upgraded
+    if already_upgraded:
+        calls = []
+        monkeypatch.setattr(window.controller, 'camera_cut_command', lambda *args: calls.append(args))
+        window.camera_rotation_repair_button.click()
+        assert calls == [('repair_rotation',)]
+        assert window.camera_cut_stage == 'repair_rotation'
+        assert not window.camera_rotation_repair_button.isEnabled()
+        assert not window.camera_cut_bake_button.isEnabled()
+        atomic_json(session/'repair_rotation_01.json', {'sequence':'/Game/Camera_RotationFixed.Camera_RotationFixed'})
+        monkeypatch.setattr(window.controller, 'poll_camera_cut', lambda: {
+            'state':'camera_cut_complete','mode':'repair_rotation','message':'repaired'})
+        window.poll_camera_cut()
+        assert window.camera_cut_stage == 'complete'
+        assert 'RotationFixed' in window.camera_cut_status.text()
+    window.close()
+
+
 def test_physics_bake_tab_detects_and_repairs(tmp_path,monkeypatch):
     """End-to-end through the GUI page using a synthesised PMX file."""
     from mmd_bridge import pmx_physics_displayframe as pbf

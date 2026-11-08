@@ -10,7 +10,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 
 **v0.3.1** 新增六档几何中的两种头发策略、[UE 材质配置复用](docs/CHARACTER_MATERIAL_PRESETS.md)、[三层内置卡通渲染](docs/BUILTIN_CEL.md)及 **Frame Rate Upgrade**。升帧在单相机内保持跳切前的新增半帧，仅后移指定位置已有的物体键，保留 Add 和备份。旧切分脚本继续兼容，界面使用升帧入口。[版本与验证范围](docs/PROJECT_STATUS.md#源码与发行包)。
 
-本页操作说明面向 v0.3.1 源码与 Windows 发布包，完整包及 SHA256 校验文件见上方 Release。旧下载包以其包内文档为准。后续开发先看 [当前状态](docs/PROJECT_STATUS.md) 与 [AGENTS.md](AGENTS.md)。
+当前 `main` 另含[镜头旋转连续性 v2](docs/USAGE.md#镜头升帧frame-rate-upgrade)，支持对已升帧结果执行“仅修复旋转（另存副本）”；此更新尚未重打公开 EXE，已有 Release 附件不随源码推送更新。基础流程仍适用于 v0.3.1 发布包，旧下载包以其包内文档为准。后续开发先看 [当前状态](docs/PROJECT_STATUS.md) 与 [AGENTS.md](AGENTS.md)。
 
 ![素材与软件页面](docs/images/gui-v0.3.0/workspace.png)
 
@@ -41,7 +41,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 | Blender 场景 | 导出参考帧的最终几何、修改器与实例，生成 USD 场景，并转换材质、灯光和雾。 |
 | VMD 镜头 | 导入 VMD 镜头，生成可在 UE Sequencer 中编辑的镜头轨道。 |
 | 材质配置与卡通 | 保存 UE 实际手调参数、按槽位复用与撤销；可选三层 Cel、MatCap 和 A／B 配色。 |
-| 镜头升帧 | 检测并复核跳切，保持新增半帧、移动已有键，配置 MRQ Frame Open，另存结果。 |
+| 镜头升帧与旋转修复 | 检测并复核跳切，保持新增半帧、移动已有键，配置 MRQ Frame Open；当前源码还可对已升帧结果另存旋转修复副本。 |
 | 参考图与渲染 | 渲染 Blender／UE 参考帧，生成对照与差分；也能关闭编辑器后使用已保存的 MRQ 预设后台输出。 |
 | 任务恢复 | 保存任务、日志和检查点，支持停止后继续处理。 |
 
@@ -71,7 +71,11 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 
 **Frame Rate Upgrade** 检测跳切并列出候选帧，确认后在序列副本中保持切前半帧，保留单相机和原 Camera Cut；候选帧支持手动增删。已有分镜不自动改动。
 
+当前源码同时检查镜头内部的旋转跨界。已升帧并手调过的结果可先执行 **Probe + Detect**，再点 **仅修复旋转（另存副本）**，保留键时间、帧率、Add 和 MRQ 采样设置；存在圈数歧义或手调曲线冲突时停止并给出诊断。
+
 ![Frame Rate Upgrade 候选帧与确认入口](docs/images/frame-rate-upgrade-20261029.png)
+
+*此图为原升帧入口参考，未展示当前源码新增的旋转修复按钮。*
 
 [镜头升帧操作 →](docs/USAGE.md#镜头升帧frame-rate-upgrade) · [物理骨修复 →](docs/USAGE.md#物理骨修复)
 

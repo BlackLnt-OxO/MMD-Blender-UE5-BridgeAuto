@@ -7,7 +7,7 @@
 | [v0.3.1 更新说明](releases/v0.3.1.md) | 六档几何、材质复用、Cel、镜头升帧，以及打包与升级边界 |
 | [快速上手](QUICK_START.md) | 连接工程、填写素材、启动任务与查看结果 |
 | [安装与启动](INSTALL_WINDOWS.md) | 依赖、上游程序目录、UE 插件、源码环境和打包 |
-| [日常操作](USAGE.md) | 单独导入、配置、任务恢复、PhysicsBakeFix、Frame Rate Upgrade、局部材质切换 |
+| [日常操作](USAGE.md) | 单独导入、配置、任务恢复、PhysicsBakeFix、镜头升帧与旋转修复、局部材质切换 |
 | [当前状态与验证边界](PROJECT_STATUS.md) | 源码与发行包区别、当前默认和已验证范围 |
 | [克隆与开发接手](DEVELOPMENT_HANDOFF.md) | 新电脑安装、验证、源码备份与任务资产的恢复边界 |
 | [内置 PBR 与六档几何](CHARACTER_PBR.md) | 材质分类、参数、贴层、头发仅加权法向、旧排除档与缓存 |
@@ -37,4 +37,4 @@
 
 [开发历史与资料索引](PROJECT_HISTORY.md) 解释已替代、撤回和一次性接续记录；[PBR实验归档](history/CHARACTER_PBR_EXPERIMENTS.md) 保留旧阶段说明和失败结果。原生证据在本地，不随源码分发。
 
-本批版本为 **v0.3.1**，公开旧 EXE 与当前源码的区别见 [源码与发行包](PROJECT_STATUS.md#源码与发行包)。通用流程图保留 **v0.3.0** 参考；新增镜头工具使用 Frame Rate Upgrade 图，旧切分图仅作历史记录。[旧图条件与清单](images/gui-v0.3.0/README.md) 保留，截图中的素材路径为示例。返回 [项目首页](../README.md)。
+当前版本号为 **v0.3.1**，`main` 后续新增的旋转连续性 v2 与“仅修复旋转”入口尚未重打公开 EXE；源码与既有发行包的区别见 [源码与发行包](PROJECT_STATUS.md#源码与发行包)。通用流程图保留 **v0.3.0** 参考；Frame Rate Upgrade 图未展示新增旋转修复按钮，旧切分图仅作历史记录。[旧图条件与清单](images/gui-v0.3.0/README.md) 保留，截图中的素材路径为示例。返回 [项目首页](../README.md)。

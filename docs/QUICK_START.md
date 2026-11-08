@@ -73,7 +73,9 @@ UE 的 USD、OpenColorIO、MovieRenderPipeline 是官方插件，本工具的 MM
 | 导入场景 | `.blend` | Blender、UE 和工程 |
 | 导入镜头 | 镜头 VMD | Blender、UE 和工程 |
 
-三个按钮只处理对应素材。已有 30 fps 镜头需要升至 60 fps 时，到独立的 **Frame Rate Upgrade** 页面检测并确认跳切；工具备份并另存结果，保留单相机、Add 及既有分镜。具体规则与 MRQ 设置见 [镜头升帧](USAGE.md#镜头升帧frame-rate-upgrade)。
+三个按钮只处理对应素材。已有 30 fps 镜头需要升至 60 fps 时，到独立的 **Frame Rate Upgrade** 页面检测并确认跳切；工具备份并另存结果，保留单相机、Add 及既有分镜。
+
+当前 `main` 源码还支持已升帧结果的旋转修复：在 UE 打开结果序列，执行 **Probe + Detect** 后，点 **仅修复旋转（另存副本）**。工具沿用已有升帧记录，保留键时间、帧率和 MRQ 采样设置；缺少有效记录或未发现可自动修复的跨界时停止。此入口尚未随公开 EXE 发布，适用范围与 MRQ 设置见 [镜头升帧](USAGE.md#镜头升帧frame-rate-upgrade)。
 
 ## 保存配置与恢复任务
 

@@ -29,6 +29,7 @@ UE 通过本地文件邮箱接收请求并返回状态。PhysicsBakeFix、Frame 
 | `motion_inputs.py`、`vmd_writer.py` | 按顺序整轨道覆盖合并补充 VMD，并保存任务内副本与输入身份 |
 | `blender_*.py` | Blender 采样、几何、贴图与材质处理 |
 | `ue_*.py` | UE 资产、材质、关卡、序列和渲染 |
+| `ue_frame_rate_upgrade.py` | 镜头升帧、旋转连续性计划、原生子帧回读和已升帧结果的旋转修复副本 |
 | `material_*.py` | 有效材质分析、转换计划和局部重建 |
 | `character_profiles.py` 等 | 角色母材质契约、部位规则和资源 |
 | `standalone_render.py` | 后台 MRQ 计划、预设解析与结果判断 |
@@ -72,6 +73,8 @@ GUI 参数沿 Settings → 配置与任务 → Controller → Blender／UE 适�
 材质处理先看有效输出与连接，展开支持的节点组；无连接节点不应改变分类。可直接转换的部分保留节点，只对不支持字段烘焙或记录限制。Alpha 裁切与光学透射分开判断。
 
 局部表面切换复用主转换流程，限制写入勾选槽位，并记录可撤销状态，不使用名称猜测替代来源与绑定校验。
+
+镜头工具的 `repair_rotation` 请求经 Controller、UE 邮箱和 `ue_camera_cut_baker.py` 交给 `ue_frame_rate_upgrade.py`。仅旋转修复读取 v1／v2 的 `FrameRateUpgradeVersion` 与 `FrameRateUpgradeReport`，保留原记录，另写 `FrameRateRotationRepairVersion`／`FrameRateRotationRepairReport`；缺项或未知版本停止，避免重复升帧。原生隔离夹具入口为 `scripts/validate_frame_rate_rotation_ue.py`，与桌面 Python／Qt 测试分别验收。
 
 ## 验证和打包
 

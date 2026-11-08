@@ -304,7 +304,7 @@ def run_camera_cut_request(command):
         "MODE": mode,
         "CUT_FRAMES": [int(frame) for frame in command.get("cut_frames", [])],
         "REPORT_DIR": str(session),
-        "FRAME_RATE_UPGRADE": bool(command.get('frame_rate_upgrade', mode == 'upgrade')),
+        "FRAME_RATE_UPGRADE": bool(command.get('frame_rate_upgrade', mode in ('upgrade', 'repair_rotation'))),
         "ORIGINAL_FPS": int(command.get('original_fps', 30)),
         "TARGET_FPS": int(command.get('target_fps', 60)),
         "EXPECTED_SEQUENCE": command.get('expected_sequence'),

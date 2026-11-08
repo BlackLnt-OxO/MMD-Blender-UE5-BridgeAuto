@@ -1666,6 +1666,12 @@ class Window(W.QMainWindow):
         self.camera_cut_bake_button.setEnabled(False)
         form.addRow(controls)
 
+        rotation_controls = W.QHBoxLayout()
+        self.camera_rotation_repair_button = self.button(rotation_controls, '仅修复旋转（另存副本）', self.repair_camera_rotation)
+        self.camera_rotation_repair_button.setToolTip('用于已经升帧并手调过的序列；保留键时间、帧率和 Add，只修复可确认的旋转跨界。')
+        self.camera_rotation_repair_button.setEnabled(False)
+        form.addRow(rotation_controls)
+
         self.camera_cut_frame_edit = W.QLineEdit()
         self.camera_cut_frame_edit.setPlaceholderText("添加帧号，例如：700 或 700, 1260, 1800")
         add_row = W.QHBoxLayout()
@@ -2549,6 +2555,7 @@ class Window(W.QMainWindow):
             self.camera_cut_detect_frames = []
             self._set_camera_cut_frame_list([], update_detect=True)
             self.camera_cut_bake_button.setEnabled(False)
+            self.camera_rotation_repair_button.setEnabled(False)
             self.camera_cut_status.setText("等待 UE 桥接插件，然后执行 Probe…")
             self.tabs.setCurrentIndex(self.task_tab_index)
             self.log.appendPlainText(f"[camera_cut] 独立会话：{session}\n[camera_cut] 流程：Probe → Detect")
@@ -2564,7 +2571,22 @@ class Window(W.QMainWindow):
             self.controller.camera_cut_command("upgrade", frames)
             self.camera_cut_stage = "upgrade"
             self.camera_cut_bake_button.setEnabled(False)
+            self.camera_rotation_repair_button.setEnabled(False)
             self.camera_cut_status.setText(f"已确认 {len(frames)} 个跳切点，等待升帧并验证…")
+            self.tabs.setCurrentIndex(self.task_tab_index)
+        except Exception as exc:
+            self.camera_cut_error(exc)
+
+    def repair_camera_rotation(self):
+        if self.camera_cut_stage != 'review' or not self.camera_rotation_repair_button.isEnabled():
+            self.error('请先对已有升帧结果执行 Probe + Detect')
+            return
+        try:
+            self.controller.camera_cut_command('repair_rotation')
+            self.camera_cut_stage = 'repair_rotation'
+            self.camera_cut_bake_button.setEnabled(False)
+            self.camera_rotation_repair_button.setEnabled(False)
+            self.camera_cut_status.setText('正在另存旋转修复副本，保留现有键时间、帧率和手调轨道…')
             self.tabs.setCurrentIndex(self.task_tab_index)
         except Exception as exc:
             self.camera_cut_error(exc)
@@ -2587,7 +2609,7 @@ class Window(W.QMainWindow):
         # sorting would otherwise put Bake/Detect before Probe, which is confusing
         # while the UE-side files are being written asynchronously.
         paths = []
-        for mode in ("probe", "detect", "upgrade", "bake", "verify"):
+        for mode in ("probe", "detect", "upgrade", "repair_rotation", "bake", "verify"):
             path = session / f"ue_{mode}.log"
             if path.exists():
                 paths.append(path)
@@ -2638,9 +2660,10 @@ class Window(W.QMainWindow):
                 frames = payload.get("candidates", [])
                 self._set_camera_cut_frame_list(frames, update_detect=True)
                 self.camera_cut_stage = "review"
-                self.camera_cut_bake_button.setEnabled(True)
-                self.camera_cut_status.setText(
-                    f"Detect 完成，找到 {len(frames)} 个候选跳切点；请复核当前显示帧号后确认升帧。")
+                self.camera_cut_bake_button.setEnabled(not payload.get('already_upgraded', False))
+                self.camera_rotation_repair_button.setEnabled(bool(payload.get('rotation_repair_available')))
+                self.camera_cut_status.setText('当前序列已升帧，可仅修复旋转并另存副本；不再次移动关键帧。'
+                    if payload.get('already_upgraded') else f"Detect 完成，找到 {len(frames)} 个候选跳切点；请复核当前显示帧号后确认升帧。")
                 self.tabs.setCurrentIndex(self.camera_cut_tab_index)
                 self.log.appendPlainText(f"[camera_cut] Detect 候选帧：{frames}")
             except Exception as exc:
@@ -2651,6 +2674,11 @@ class Window(W.QMainWindow):
             report = self._camera_cut_report('upgrade')
             payload = read_json(report) if report else {}
             self.camera_cut_status.setText(f'升帧完成：{payload.get("sequence", "结果见任务日志")}；单相机、无新增关键帧，MRQ 使用 Frame Open。')
+        elif state == 'camera_cut_complete' and mode == 'repair_rotation' and self.camera_cut_stage == 'repair_rotation':
+            self.camera_cut_stage = 'complete'
+            report = self._camera_cut_report('repair_rotation')
+            payload = read_json(report) if report else {}
+            self.camera_cut_status.setText(f'旋转修复完成：{payload.get("sequence", "结果见任务日志")}；键时间、帧率和 MRQ 采样设置保留。')
         elif state == "camera_cut_complete" and mode == "bake" and self.camera_cut_stage == "bake":
             try:
                 self.controller.camera_cut_command("verify", self._camera_cut_frames_from_list())
@@ -2674,6 +2702,7 @@ class Window(W.QMainWindow):
             self.camera_cut_stage = "stopped"
             self.camera_cut_bake_button.setEnabled(False)
         if self.camera_cut_stage in ('complete', 'failed', 'stopped'):
+            self.camera_rotation_repair_button.setEnabled(False)
             self.frame_upgrade_original_fps.setEnabled(True)
             self.frame_upgrade_target_fps.setEnabled(True)
 

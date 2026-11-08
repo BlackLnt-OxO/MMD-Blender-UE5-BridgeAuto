@@ -2354,7 +2354,7 @@ def load_config():
 
     # JSON 里的数字可能是浮点，统一收紧成整数，避免 set_range 之类静默取整
     config["MODE"] = str(config["MODE"]).strip().lower()
-    if config["MODE"] not in ("probe", "detect", "bake", "verify", "upgrade"):
+    if config["MODE"] not in ("probe", "detect", "bake", "verify", "upgrade", "repair_rotation"):
         raise ConfigError(f"未知模式 {config['MODE']!r}")
     config["ORIGINAL_FPS"] = int(config["ORIGINAL_FPS"])
     config["TARGET_FPS"] = int(config["TARGET_FPS"])
@@ -2675,7 +2675,7 @@ def main():
     CFG_KEYS_CACHE.update(config)
     _ENUM_CACHE.clear()
 
-    if config['FRAME_RATE_UPGRADE'] or config['MODE'] == 'upgrade':
+    if config['FRAME_RATE_UPGRADE'] or config['MODE'] in ('upgrade', 'repair_rotation'):
         run_frame_rate_upgrade(config)
         return
 
@@ -2808,7 +2808,9 @@ def _rate_tuple(rate):
 def run_frame_rate_upgrade(config):
     """New sparse-edit route, separate from the retained camera-splitting route."""
     from types import SimpleNamespace
+    import importlib
     from mmd_bridge import ue_frame_rate_upgrade as upgrade
+    importlib.reload(upgrade)
     if not 0 < config['ORIGINAL_FPS'] < config['TARGET_FPS']:
         raise ConfigError('目标帧率必须高于正数的原始关键帧率')
     mode = config['MODE']
@@ -2828,8 +2830,8 @@ def run_frame_rate_upgrade(config):
         payload.update(workflow='frame_rate_upgrade', sequence=sequence.get_path_name())
         write_report(f'detect_{stamp}.json', payload)
         return
-    if mode != 'upgrade':
-        raise ConfigError('Frame Rate Upgrade 使用 probe/detect/upgrade；原 bake/verify 入口保留旧行为')
+    if mode not in ('upgrade', 'repair_rotation'):
+        raise ConfigError('Frame Rate Upgrade 使用 probe/detect/upgrade/repair_rotation；原 bake/verify 入口保留旧行为')
     if config.get('EXPECTED_SEQUENCE') and sequence.get_path_name() != config['EXPECTED_SEQUENCE']:
         raise ConfigError('当前序列与 Detect 时不同，请在目标序列重新检测，未移动关键帧')
     if config.get('EXPECTED_DISPLAY_RATE') and upgrade.rate(sequence.get_display_rate()) != upgrade.rate(config['EXPECTED_DISPLAY_RATE']):
@@ -2837,13 +2839,19 @@ def run_frame_rate_upgrade(config):
     lib = unreal.LevelSequenceEditorBlueprintLibrary
     old_frame = lib.get_current_time()
     old_rate = upgrade.rate(sequence.get_display_rate())
-    result, payload = upgrade.upgrade(sequence, world, config['CUT_FRAMES'], config['ORIGINAL_FPS'], config['TARGET_FPS'])
+    if mode == 'repair_rotation':
+        result, payload = upgrade.repair_rotation_copy(sequence, world)
+    else:
+        result, payload = upgrade.upgrade(sequence, world, config['CUT_FRAMES'], config['ORIGINAL_FPS'], config['TARGET_FPS'])
     payload['workflow'] = 'frame_rate_upgrade'
-    write_report(f'upgrade_{stamp}.json', payload)
+    write_report(f'{mode}_{stamp}.json', payload)
     lib.open_level_sequence(result)
     lib.force_update()
-    lib.set_current_time(round(old_frame / float(old_rate) * config['TARGET_FPS']))
-    log(f'Frame Rate Upgrade 完成：{payload["sequence"]}；保持键 {payload["hold_keys"]}，移动已有键 {len(payload["moved_keys"])}，未新增关键帧')
+    lib.set_current_time(round(old_frame / float(old_rate) * float(upgrade.rate(result.get_display_rate()))))
+    if mode == 'repair_rotation':
+        log(f'旋转修复副本：{payload["sequence"]}；关键帧时间、帧率和采样配置保留')
+    else:
+        log(f'Frame Rate Upgrade 完成：{payload["sequence"]}；保持键 {payload["hold_keys"]}，移动已有键 {len(payload["moved_keys"])}，未新增关键帧')
 
 
 if unreal is not None and os.environ.get("CAMCUT_NO_AUTORUN") != "1":
