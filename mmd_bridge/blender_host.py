@@ -186,8 +186,9 @@ class Character:
             self.index = 0
             self.job.status('preparing', '恢复角色采样还原点；已完成的 FBX 将复用')
             return
-        if bpy.app.version[:2] not in ((4, 3), (5, 2)):
-            raise RuntimeError("角色适配器支持 Blender 4.3.x 和 5.2.x，请选择对应版本")
+        from .discovery import blender_supported
+        if not blender_supported(bpy.app.version, character=True):
+            raise RuntimeError("角色适配器支持 Blender 4.3.x、5.2.x 和 5.3.x，请选择对应版本")
         self.job.status("preparing", "正在导入 PMX、动作和口型")
         check_stop(self.job)
         existing_actions=set(all_actions())

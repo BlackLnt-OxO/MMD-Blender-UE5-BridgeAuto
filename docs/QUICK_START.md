@@ -8,7 +8,7 @@
 
 | 项目 | 要求 |
 | --- | --- |
-| 软件 | Blender 5.2.x、UE 5.8.x、上游 rintrint/mmdbridge 配套程序 |
+| 软件 | Blender 5.2.x（当前源码也支持 5.3.x）、UE 5.8.x、上游 rintrint/mmdbridge 配套程序 |
 | UE 工程 | 自己的 `.uproject`，能正常打开；内置PBR角色使用桌面 Substrate 渲染路径 |
 | 角色 | PMX 与它引用的贴图、一个动作 VMD |
 | 场景 | 能在 Blender 正常打开的 `.blend`，贴图和必要缓存齐全 |

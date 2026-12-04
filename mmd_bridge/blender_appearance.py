@@ -771,11 +771,12 @@ def bake_volume(record, socket, mesh, folder, job, resolution, meters_per_unit):
             for n,context,weights in closures(socket)]
     cache = folder / (record['id'] + '.json')
     source = Path(job.data['settings']['scene']).stat()
-    key = stable_id('volume-v6-mixed-phase-constants' if record.get('phase_approximation') else 'volume-v4-isotropic-voxel-units', source.st_size, source.st_mtime_ns,
-                    bpy.context.scene.frame_current, record, resolution, bpy.app.version_string)
+    cache_key = stable_id('volume-v6-mixed-phase-constants' if record.get('phase_approximation') else 'volume-v4-isotropic-voxel-units',
+                          source.st_size, source.st_mtime_ns, bpy.context.scene.frame_current,
+                          record, resolution, bpy.app.version_string)
     if cache.is_file():
         saved = read_json(cache)
-        if saved.get('key') == key and all(Path(p['path']).is_file() and file_hash(p['path']) == p['sha256'] for p in saved['files']):
+        if saved.get('key') == cache_key and all(Path(p['path']).is_file() and file_hash(p['path']) == p['sha256'] for p in saved['files']):
             record.update(saved['volume'], cache_hit=True)
             return
     world_approximation = record.get('phase_approximation') and record.get('kind')=='world_grid'
@@ -856,8 +857,8 @@ def bake_volume(record, socket, mesh, folder, job, resolution, meters_per_unit):
             occupied = mask & (np.any(extinction > 0,axis=-1) | np.any(emission > 0,axis=-1))
             statistics['occupied_voxels'] += int(occupied.sum())
             if np.any(occupied):
-                for key,value in (('extinction_max',extinction),('emission_max',emission)):
-                    statistics[key] = np.maximum(statistics[key],value[occupied].max(axis=0)).tolist()
+                for statistic,value in (('extinction_max',extinction),('emission_max',emission)):
+                    statistics[statistic] = np.maximum(statistics[statistic],value[occupied].max(axis=0)).tolist()
                 phase_values = phase[mask & np.any(extinction*albedo > 0,axis=-1)]
                 if len(phase_values):
                     old = statistics['phase_range'] or [float('inf'),float('-inf')]
@@ -890,7 +891,7 @@ def bake_volume(record, socket, mesh, folder, job, resolution, meters_per_unit):
                       resolution=shape, voxel_size=step, origin=origin, cache_hit=False, status='converted',
                       sample_statistics=dict(statistics,coefficient_units='per_source_unit',
                           occupied_fraction=statistics['occupied_voxels']/max(1,statistics['sampled_voxels'])))
-        atomic_json(cache, {'key':key, 'files':files, 'volume':record})
+        atomic_json(cache, {'key':cache_key, 'files':files, 'volume':record})
     finally:
         if obj:
             bpy.data.objects.remove(obj, do_unlink=True)

@@ -1,4 +1,4 @@
-"""Run with Blender 5.2 --background --python this_file. Native checks, no mocks."""
+"""Run with Blender 5.2 or 5.3 using --background --python this_file. Native checks."""
 import sys
 from pathlib import Path
 

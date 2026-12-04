@@ -19,7 +19,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 ## 快速开始
 
 1. 下载 `MMDBridgeForUE-Windows-x64.zip`，**完整解压**，打开 `MMDBridgeForUE.exe`。普通使用不用另装 Python；不要只复制 EXE。
-2. 准备 **Blender 5.2.x、UE 5.8.x**。导入角色还需要 [rintrint/mmdbridge 的 Release 配套程序](https://github.com/rintrint/mmdbridge/releases)，它与本工具的 UE 桥接插件不同。
+2. 发行包使用 **Blender 5.2.x、UE 5.8.x**。当前源码也支持 Blender 5.3.x。导入角色还需要 [rintrint/mmdbridge 的 Release 配套程序](https://github.com/rintrint/mmdbridge/releases)，它与本工具的 UE 桥接插件不同。
 3. 在 **素材与软件** 中选择软件和 `.uproject`。首次使用工程，先保存并关闭 UE，点击 **安装 UE 桥接插件**，重新打开工程，再点 **连接所选项目**。
 4. 填入 **PMX 模型、动作 VMD、Blender 场景**。补充动作 VMD（表情、眼神、口型等，可多选）、镜头 VMD 可选。MMDBridge 安装目录支持 **自动检测**；临时中转目录可留空。
 5. 在 **参数** 中确认帧范围和画幅，在左侧 **工作区 → 角色设置** 中确认角色材质。默认使用第二项 **内置PBR角色**；具体要求见 [角色材质](docs/CHARACTER_MATERIALS.md)。
@@ -82,7 +82,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 ## 环境与兼容
 
 - **Windows x64**；发行包自带桌面 Python／Qt 依赖。
-- 主流程使用 **Blender 5.2.x + UE 5.8.x**。v0.2.0 可用同一套 Blender 5.2 处理角色与场景，角色适配器也保留 4.3 兼容。
+- 发行包的主流程使用 **Blender 5.2.x + UE 5.8.x**。当前源码也支持 Blender 5.3.x，角色适配器保留 Blender 4.3.x 入口。
 - 发行包包含 **UE 5.8.2 / BuildId 55116800** 的视口与角色插件。引擎 BuildId 不同时，需要为自己的引擎编译相应插件，不用重编 UE。
 - 默认角色流程需要外部 MMDBridge；单独转换 Blender 场景不需要。MMD2Unreal、KawaiiPhysics 和 MMM 只用于各自的旧入口。
 

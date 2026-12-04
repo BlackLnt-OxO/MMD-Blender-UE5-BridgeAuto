@@ -9,6 +9,24 @@ from . import process
 from pathlib import Path
 
 
+def blender_version_pair(version):
+    if isinstance(version, str):
+        match = re.match(r'^(\d+)\.(\d+)(?:\.|$)', version)
+        return tuple(map(int, match.groups())) if match else ()
+    return tuple(version[:2])
+
+
+def blender_supported(version, *, character=False):
+    pair = blender_version_pair(version)
+    return pair in ((5, 2), (5, 3)) or (character and pair == (4, 3))
+
+
+def preferred_blender(items, *, character=False):
+    supported = [item for item in items if item['kind'] == 'blender'
+                 and blender_supported(item['version'], character=character)]
+    return max(supported, key=lambda item: blender_version_pair(item['version']), default={}).get('path', '')
+
+
 def vdf_strings(text):
     return [s.replace('\\\\', '\\').replace('\\"', '"') for s in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text) for s in s if s]
 
@@ -108,7 +126,8 @@ def discover(manual=()):
                 except OSError:
                     pass
     steam = registry_values(r"SOFTWARE\Valve\Steam", "HKCU").get("SteamPath")
-    steam = steam or registry_values(r"SOFTWARE\WOW6432Node\Valve\Steam").get("InstallPath")
+    steam = (steam or registry_values(r"SOFTWARE\WOW6432Node\Valve\Steam").get("InstallPath")
+             or registry_values(r"SOFTWARE\Valve\Steam").get("InstallPath"))
     roots = {Path(steam)} if steam else set()
     for guess in (Path("D:/Steam"), pf / "Steam", Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Steam"):
         if guess.exists():
@@ -152,7 +171,7 @@ def discover(manual=()):
         try:
             if kind == "blender":
                 version = detect_blender(path)
-                ready = version == "4.3.2" or version.startswith('5.2.')
+                ready = blender_supported(version, character=True)
             else:
                 version_file = path.parents[2] / "Build/Build.version"
                 v = json.loads(version_file.read_text(encoding="utf-8-sig"))

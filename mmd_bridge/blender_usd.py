@@ -1196,7 +1196,7 @@ def export_usd_scene(job):
         try:
             native_capabilities = appearance.capabilities()
         except ImportError as exc:
-            raise RuntimeError('转换前请部署包含 OpenVDB 和 OpenColorIO 的 Blender 5.2；缺少: '+str(exc)) from exc
+            raise RuntimeError('场景光影转换需要包含 OpenVDB 和 OpenColorIO 的 Blender 5.2 或 5.3；缺少: '+str(exc)) from exc
     existing = job.folder / "manifest.json"
     prior = read_json(existing) if existing.is_file() else {}
     camera_samples = []

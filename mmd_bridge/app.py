@@ -600,7 +600,7 @@ class Window(W.QMainWindow):
         self.inputs['ue_render_memory_profile'] = memory
         rendering.addRow('Lumen 渲染显存策略', memory)
         lighting = self.parameter_group(form,"光照与色彩")
-        restore_appearance = W.QCheckBox('还原世界光、灯光、体积雾与源色彩（Blender 5.2）')
+        restore_appearance = W.QCheckBox('还原世界光、灯光、体积雾与源色彩（Blender 5.2／5.3）')
         restore_appearance.setChecked(True)
         self.inputs['restore_scene_appearance'] = restore_appearance
         lighting.addRow('场景光影还原', restore_appearance)
@@ -715,7 +715,7 @@ class Window(W.QMainWindow):
         self.show_blender_button = self.button(images, '查看 Blender 参考图', lambda: self.show_scene_visual('blender.png'))
         self.show_ue_button = self.button(images, '查看 UE 渲染图', lambda: self.show_scene_visual('ue.png'))
         form.addRow(images)
-        note = W.QLabel('首次运行需部署 Blender 5.2、UE 官方插件（USD、OpenColorIO、MovieRenderPipeline）和本工具桥接插件；安装后重启 UE。')
+        note = W.QLabel('首次运行需准备 Blender 5.2 或 5.3、UE 官方插件（USD、OpenColorIO、MovieRenderPipeline）和本工具桥接插件。安装后重启 UE。')
         note.setWordWrap(True)
         form.addRow(note)
 
@@ -2081,7 +2081,8 @@ class Window(W.QMainWindow):
             if old:
                 combo.setCurrentIndex(combo.findData(old))
             elif kind == 'blender':
-                preferred = next((item['path'] for item in items if item['kind'] == kind and item['version'].startswith('5.2.')), None)
+                from .discovery import preferred_blender
+                preferred = preferred_blender(items)
                 if preferred:
                     combo.setCurrentIndex(combo.findData(preferred))
 
@@ -2407,16 +2408,15 @@ class Window(W.QMainWindow):
             if not any((settings.model, settings.scene, settings.camera)):
                 raise ValueError('全流程至少需要角色、场景或镜头的一项输入')
             if settings.blender and settings.character_backend != 'mmd2unreal':
+                from .discovery import blender_supported, preferred_blender
                 scene_blender = settings.blender
                 selected = next((item for item in self.software if item['path'] == scene_blender), {})
-                if settings.restore_scene_appearance and not selected.get('version', '').startswith('5.2.'):
-                    scene_blender = next((item['path'] for item in self.software
-                                          if item['kind'] == 'blender' and item['version'].startswith('5.2.')), '')
+                if settings.restore_scene_appearance and not blender_supported(selected.get('version', '')):
+                    scene_blender = preferred_blender(self.software) or (scene_blender if not selected else '')
                 character_blender = settings.character_blender or scene_blender or settings.blender
                 selected = next((item for item in self.software if item['path'] == character_blender), {})
-                if not selected.get('version', '').startswith(('4.3.', '5.2.')):
-                    character_blender = next((item['path'] for item in self.software
-                        if item['kind'] == 'blender' and item['version'].startswith(('5.2.', '4.3.'))), '')
+                if not blender_supported(selected.get('version', ''), character=True):
+                    character_blender = preferred_blender(self.software, character=True) or (character_blender if not selected else '')
                 return replace(settings, flow=mode, blender=scene_blender, character_blender=character_blender, unattended=True)
             return replace(settings, flow=mode, unattended=True)
         if mode == 'character':

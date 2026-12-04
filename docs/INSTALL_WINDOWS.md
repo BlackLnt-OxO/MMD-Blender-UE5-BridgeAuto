@@ -16,13 +16,15 @@ v0.3.1 收录六档几何、UE 材质配置复用、三层 Cel 和 Frame Rate Up
 
 | 用途 | 需要安装 |
 | --- | --- |
-| 默认角色导入、全流程 | [Blender 5.2.x](https://www.blender.org/download/)、[UE 5.8.x](https://www.unrealengine.com/download)、上游 [rintrint/mmdbridge Release 配套程序](https://github.com/rintrint/mmdbridge/releases) |
-| Blender 场景、镜头导入 | Blender 5.2.x、UE 5.8.x；单独场景转换不需要外部 MMDBridge |
+| 默认角色导入、全流程 | [Blender 5.2.x 或 5.3.x](https://www.blender.org/download/)、[UE 5.8.x](https://www.unrealengine.com/download)、上游 [rintrint/mmdbridge Release 配套程序](https://github.com/rintrint/mmdbridge/releases) |
+| Blender 场景、镜头导入 | Blender 5.2.x 或 5.3.x、UE 5.8.x；单独场景转换可直接运行 |
 | PhysicsBakeFix 文件检查与修复 | 本工具即可 |
 | MMD2Unreal 旧通路 | 另需匹配引擎的 MMD2Unreal、KawaiiPhysics，见 [旧流程](LEGACY_FBX.md) |
 | 已弃用 MMM 工具 | 自行安装 MMM 64 位版，见 [旧流程](LEGACY_FBX.md#mmm-物理烘焙) |
 
-v0.2.0 使用同一套 Blender 5.2 处理角色与场景，角色适配器兼容 4.3。从 v0.1.0 升级时请更换完整发行包。
+现有 v0.3.1 Windows 发行包使用 Blender 5.2 处理角色与场景，角色适配器兼容 4.3。从 v0.1.0 升级时请更换完整发行包。
+
+当前源码同时识别 5.3.x。可直接选用 Steam 安装目录中的 `blender.exe`，便携版也可通过「添加可执行文件」选择。首次选择优先 5.3，已保存的有效路径优先加载。
 
 模型、动作、场景、外部贴图与模拟缓存自行准备。Blender 使用它自己的 Python、USD、NumPy 和 OCIO，不要往桌面 `.venv` 里安装 `bpy` 代替它。
 
