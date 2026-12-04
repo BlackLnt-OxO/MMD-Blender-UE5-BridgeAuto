@@ -7,7 +7,7 @@ from pathlib import Path
 import unreal as u
 
 from .core import atomic_json, read_json, file_hash, stable_id
-from .character_pbr import plan, texture_files, override_for, detail_bindings, inherit_lip_face_defaults
+from .character_pbr import plan, texture_files, override_for, detail_bindings, inherit_lip_face_defaults, surface_family
 from .ue_character_pbr import build, verify_skin_profile
 from .ue_materials import Materials
 
@@ -56,6 +56,10 @@ def apply(command):
             # A single-slot numeric edit keeps the imported scattering style,
             # including pre-option records, independent of the GUI's new default.
             style_settings = dict(settings, character_skin_scattering=previous.get('skin_scattering', 'legacy_v8'))
+            style_settings['character_skin_tone'] = previous.get('role_skin_tone', '')
+            family = surface_family(previous['type'])
+            if family:
+                style_settings[f'character_{family}_material'] = previous.get('surface_preset', 'classic')
             updated = plan(record, style_settings, command['model_sha256'], texture_files(command['model']))
             if updated.get('surface_role') == 'lips' and not updated.get('face_parameter_source'):
                 peers = []
@@ -81,6 +85,8 @@ def apply(command):
             revision_root = character_revision_root(root, owner, revision, u.Paths.project_content_dir())
             manager = Materials(revision_root, owner, report, settings)
             cache[original_path] = build(manager, record)
+            if (updated.get('surface_preset') or updated.get('skin_tone')) and updated.get('status') == 'white':
+                raise ValueError('皮肤或丝袜材质应用失败：' + '；'.join(updated.get('issues', [])))
         candidate = cache[original_path]
         changes.append({'component': component.get_path_name(), 'slot': slot,
                         'original': original_path, 'candidate': candidate.get_path_name()})

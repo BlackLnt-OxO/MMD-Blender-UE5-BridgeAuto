@@ -200,6 +200,18 @@ class Materials:
             prop(node, k, v)
         return node, ""
 
+    def custom_expression(self, description, code, inputs, output_type):
+        ports = []
+        for name, _ in inputs:
+            port = u.CustomInput()
+            port.set_editor_property('input_name', name)
+            ports.append(port)
+        expression = self.node('Custom', description=description, code=code,
+                               output_type=output_type, inputs=ports)
+        for name, source in inputs:
+            self.connect(source, expression, name)
+        return expression
+
     def function_input(self, expression, normal=False, data=False):
         if self.function_ports is None:raise RuntimeError('函数输入出现在函数之外')
         key=(expression['id'],bool(normal),bool(data))

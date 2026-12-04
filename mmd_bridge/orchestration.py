@@ -253,6 +253,8 @@ class CompositeRun:
                     saved_settings = dict(next_item['settings'])
                     saved_settings.setdefault('export_validation_policy', 'strict')
                     saved_settings.setdefault('character_geometry_mode', None)
+                    saved_settings.setdefault('character_skin_color_version', 0)
+                    saved_settings.setdefault('character_skin_tone', '')
                     cfg = replace(Settings(**saved_settings), character_output_dir=str(transfer))
                     self.child.start(cfg)
                 self.save_item(job=str(self.child.job.folder), state='running', phase=phase)

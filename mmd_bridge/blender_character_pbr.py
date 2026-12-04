@@ -4,7 +4,8 @@ import math
 import shutil
 
 from .core import file_hash, atomic_json, stable_id, asset_name, Cancelled, resource_root
-from .character_pbr import plan, texture_files, VERSION, detail_bindings, override_for, inherit_lip_face_defaults
+from .character_pbr import (plan, texture_files, VERSION, detail_bindings, override_for,
+                            inherit_lip_face_defaults, SURFACE_LIBRARY, WARM_WET_LIBRARY)
 from .character_profiles import fingerprint
 from .blender_character_materials import prepare_alpha, save_data_image
 
@@ -400,3 +401,121 @@ def prepare(worker):
     diagnostics = [{'id': record['id'], 'name': record['name'], **record['character_material']['pbr']}
                    for record in worker.materials.records.values() if record.get('pmx_index') is not None]
     atomic_json(generated/'diagnostics.json', diagnostics)
+
+
+def append_skin_library(meshes, records):
+    """Bind the real asset to the prepared Blender slots without changing FBX slot names."""
+    import bpy
+
+    requested = {r['slot_name']: r for r in records if r.get('slot_name')
+                 and r.get('character_material', {}).get('pbr', {}).get('surface_preset') == 'skin_warm_wet'
+                 and r['character_material']['pbr']['status'] != 'white'}
+    if not requested:
+        return
+    path = resource_root()/'resources/character_materials/Character_PBR'/WARM_WET_LIBRARY
+    with bpy.data.libraries.load(str(path), link=False) as (source, dest):
+        if 'M_Skin_WarmWet' not in source.materials:
+            raise ValueError('内置皮肤库缺少 M_Skin_WarmWet')
+        dest.materials = ['M_Skin_WarmWet']
+    library = dest.materials[0]
+    if library.get('preset_id') != 'skin_warm_wet':
+        raise ValueError('内置皮肤库的预设身份不符')
+    group = library.node_tree.nodes['Skin Parameters'].node_tree
+    materials = {material for mesh in meshes for material in mesh.data.materials
+                 if material and material.name in requested}
+    for material in sorted(materials, key=lambda item: item.name):
+        _bind_skin_group(material, requested[material.name], group)
+    library.use_fake_user = False
+    bpy.data.materials.remove(library)
+
+
+def _bind_skin_group(material, record, group):
+    import bpy
+
+    pbr = record['character_material']['pbr']
+    params = pbr['params']
+    material.use_nodes = True
+    tree = material.node_tree
+    output = next((node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL' and node.is_active_output), None)
+    if output is None:
+        output = tree.nodes.new('ShaderNodeOutputMaterial')
+    skin = tree.nodes.new('ShaderNodeGroup')
+    skin.node_tree = group
+    skin.label = SURFACE_LIBRARY['skin']['skin_warm_wet'][0]
+    skin.location = (output.location.x-290, output.location.y)
+    tree.links.new(skin.outputs['Surface'], output.inputs['Surface'])
+
+    image_count = 0
+
+    def image_node(semantic, *, color=False):
+        nonlocal image_count
+        binding = pbr['textures'].get(semantic)
+        if not binding:
+            return None
+        image = bpy.data.images.load(binding['path'], check_existing=False)
+        image.colorspace_settings.name = 'sRGB' if color else 'Non-Color'
+        node = tree.nodes.new('ShaderNodeTexImage')
+        node.image = image
+        node.label = semantic
+        node.location = (skin.location.x-330, skin.location.y-300*image_count)
+        image_count += 1
+        return node
+
+    def bind_scalar(semantic, image):
+        binding = pbr['textures'][semantic]
+        channel = binding.get('channel', 'r')
+        if channel == 'a':
+            value = image.outputs['Alpha']
+        else:
+            split = tree.nodes.new('ShaderNodeSeparateColor')
+            tree.links.new(image.outputs['Color'], split.inputs[0])
+            value = split.outputs['rgb'.index(channel)]
+        if binding.get('invert'):
+            invert = tree.nodes.new('ShaderNodeMath')
+            invert.operation = 'SUBTRACT'
+            invert.inputs[0].default_value = 1
+            tree.links.new(value, invert.inputs[1])
+            value = invert.outputs[0]
+        return value
+
+    diffuse = record.get('mmd', {}).get('diffuse_color')
+    if diffuse:
+        skin.inputs['Skin Color'].default_value = (*diffuse[:3], 1.)
+    for source, target in (('Roughness', 'Dry Roughness'), ('Specular', 'Specular'),
+                           ('SSSStrength', 'SSS Weight'), ('WetAmount', 'Wet Amount'),
+                           ('WetRoughness', 'Wet Roughness'), ('FlushMask', 'Flush Mask'),
+                           ('FilmMask', 'Wet Mask'), ('Opacity', 'Opacity')):
+        skin.inputs[target].default_value = params[source]
+    skin.inputs['SSS Scale (m)'].default_value = params['SSSScaleCm']/100
+    base = image_node('base_color', color=True)
+    alpha = None
+    if base:
+        tree.links.new(base.outputs['Color'], skin.inputs['Skin Color'])
+        alpha = base.outputs['Alpha']
+    opacity = image_node('opacity')
+    if opacity or alpha is not None:
+        multiply = tree.nodes.new('ShaderNodeMath')
+        multiply.operation = 'MULTIPLY'
+        multiply.inputs[0].default_value = params['Opacity']
+        if alpha is not None:
+            tree.links.new(alpha, multiply.inputs[1])
+        else:
+            multiply.inputs[1].default_value = 1
+        alpha = multiply.outputs[0]
+        if opacity:
+            multiply = tree.nodes.new('ShaderNodeMath')
+            multiply.operation = 'MULTIPLY'
+            tree.links.new(alpha, multiply.inputs[0])
+            tree.links.new(bind_scalar('opacity', opacity), multiply.inputs[1])
+            alpha = multiply.outputs[0]
+        tree.links.new(alpha, skin.inputs['Opacity'])
+    for semantic, target in (('skin_flush_mask', 'Flush Mask'), ('skin_film_mask', 'Wet Mask'),
+                             ('roughness', 'Dry Roughness')):
+        image = image_node(semantic)
+        if image:
+            tree.links.new(bind_scalar(semantic, image), skin.inputs[target])
+    normal = image_node('normal')
+    if normal:
+        mapping = tree.nodes.new('ShaderNodeNormalMap')
+        tree.links.new(normal.outputs['Color'], mapping.inputs['Color'])
+        tree.links.new(mapping.outputs['Normal'], skin.inputs['Surface Normal'])

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from mmd_bridge.character_pbr import W5_PRESETS, W5_RAIN, WARM_SKIN_PRESETS, Y3_SHEER, Y3_TOE
 from mmd_bridge.character_profiles import fingerprint
 from mmd_bridge.core import file_hash
 
@@ -13,7 +14,9 @@ def functions():
     names={'_record_versions','signature','master'}
     tree=ast.parse(path.read_text(encoding='utf8'))
     scope={'VERSION':9,'SHADING_VERSION':11,'DEFAULTS_VERSION':6,'Path':Path,
-           'file_hash':file_hash,'fingerprint':fingerprint}
+           'file_hash':file_hash,'fingerprint':fingerprint,
+           'W5_RAIN':W5_RAIN,'W5_PRESETS':W5_PRESETS,'WARM_SKIN_PRESETS':WARM_SKIN_PRESETS,
+           'Y3_SHEER':Y3_SHEER,'Y3_TOE':Y3_TOE}
     exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names],type_ignores=[]),str(path),'exec'),scope)
     return scope
 
@@ -73,3 +76,20 @@ def test_master_path_uses_the_prepared_record_instead_of_live_defaults(shading,d
     assert scope['master'](manager,record) is asset
     assert loaded==[f'/Game/Fixture/Materials/M_CharacterPBR_skin_opaque_One_v9_S{shading}_D{defaults}_Balanced1']
     assert verified==[asset]
+
+
+def test_saved_y3_recipe_resolves_its_original_native_parent():
+    scope = functions()
+    loaded = []
+    asset = object()
+    scope['u'] = SimpleNamespace(load_asset=lambda path: loaded.append(path) or asset,
+        EditorAssetLibrary=SimpleNamespace(get_metadata_tag=lambda *args: 'owner'))
+    manager = SimpleNamespace(root='/Game/Fixture', owner='owner', _created_this_pass=set(), verify_asset=lambda a: None)
+    pbr = {'version':9, 'shading_version':11, 'defaults_version':6, 'type':'hosiery',
+           'alpha_mode':'translucent', 'surface_preset':Y3_SHEER, 'surface_recipe_version':3}
+    record = {'character_material':{'pbr':pbr}, 'mmd':{'two_sided':False}}
+    assert scope['master'](manager, record) is asset
+    assert loaded.pop().endswith('_hosiery_y3_3')
+    pbr['surface_recipe_version'] = 4
+    assert scope['master'](manager, record) is asset
+    assert loaded.pop().endswith('_hosiery_y3_4')

@@ -1,12 +1,69 @@
 """Per-source PMX material overrides in the existing desktop application."""
 import copy
+from html import escape
 from pathlib import Path
 
-from PySide6 import QtWidgets as W, QtGui as G
+from PySide6 import QtWidgets as W, QtGui as G, QtCore as C
 
 from .character_pbr import (TYPES, PARAMETERS, SEMANTICS, DEFAULTS, validate_override,
                             parameter_defaults, plan, texture_files, analysis_record,
-                            review_reasons, detail_map_names)
+                            review_reasons, detail_map_names, SURFACE_LIBRARY, SURFACE_PARAMETERS,
+                            RAIN_PARAMETERS, W5_RAIN, W5_PRESETS, WARM_SKIN_PRESETS, Y3_KNIT_PARAMETERS,
+                            Y3_PRESETS, Y3_TOE, SKIN_TONE_PRESETS, surface_family)
+from .core import DEFAULT_SKIN_TONE, Settings, resource_root
+
+
+def _populate_previews(combo, choices, selected):
+    previews = resource_root()/'resources/character_materials/Character_PBR/previews'
+    combo.clear()
+    for preset, label, image_name in choices:
+        combo.addItem(label, preset)
+        tip = escape(label)
+        if image_name and (path := previews/image_name).is_file():
+            image = escape(C.QUrl.fromLocalFile(str(path)).toString(C.QUrl.FullyEncoded), quote=True)
+            tip = (f'<p style="margin-top:0; margin-bottom:6px"><b>{tip}</b></p>'
+                   f'<p style="margin:0"><img src="{image}" width="304"></p>')
+        combo.setItemData(combo.count()-1, tip, C.Qt.ToolTipRole)
+    index = combo.findData(selected)
+    if index >= 0:
+        combo.setCurrentIndex(index)
+    combo.setToolTip(combo.itemData(combo.currentIndex(), C.Qt.ToolTipRole) or '')
+
+
+def populate_surface_previews(combo, family, *, inherit=False, selected=None):
+    entries = [(preset, label, image_name) for preset, (label, image_name) in SURFACE_LIBRARY.get(family, {}).items()
+               if preset != W5_RAIN or selected == W5_RAIN]
+    if inherit:
+        entries.insert(0, (None, '按任务或当前槽的材质', None))
+    _populate_previews(combo, entries, selected)
+
+
+def populate_skin_tone_previews(combo, *, selected=DEFAULT_SKIN_TONE, inherit=False):
+    entries = [(preset, f'{label} · #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}', image_name)
+               for preset, (label, rgb, image_name) in SKIN_TONE_PRESETS.items()]
+    if inherit:
+        entries.insert(0, (None, '跟随角色', None))
+    elif selected == '':
+        entries.insert(0, ('', '沿用任务肤色', None))
+    _populate_previews(combo, entries, selected)
+
+
+def _preview_picker():
+    combo = W.QComboBox()
+    combo.currentIndexChanged.connect(lambda index: combo.setToolTip(combo.itemData(index, C.Qt.ToolTipRole) or ''))
+    return combo
+
+
+def surface_picker(family):
+    combo = _preview_picker()
+    populate_surface_previews(combo, family, selected=getattr(Settings(), f'character_{family}_material'))
+    return combo
+
+
+def skin_tone_picker():
+    combo = _preview_picker()
+    populate_skin_tone_previews(combo)
+    return combo
 
 
 class CharacterPBRDialog(W.QDialog):
@@ -59,6 +116,12 @@ class CharacterPBRDialog(W.QDialog):
         self.kind = W.QComboBox(); self.kind.addItem('自动识别', 'auto')
         for key, title in TYPES.items(): self.kind.addItem(title, key)
         form.addRow('物理材质类型', self.kind)
+        self.surface = _preview_picker()
+        self.surface.currentIndexChanged.connect(self.surface_changed)
+        form.addRow('皮肤／丝袜材质', self.surface)
+        self.skin_tone = _preview_picker()
+        self.skin_tone.currentIndexChanged.connect(self.refresh_preview)
+        form.addRow('肤色预设', self.skin_tone)
         self.geometry_local = W.QComboBox()
         for label, value in (('自动判断', 'auto'), ('纳入局部一级', 'include'), ('排除局部一级', 'exclude')):
             self.geometry_local.addItem(label, value)
@@ -85,12 +148,17 @@ class CharacterPBRDialog(W.QDialog):
                   'FabricDirection':'纤维高光方向（度）', 'HosieryCoverage':'丝袜织物覆盖',
                   'HosieryEdgeDensity':'丝袜侧面加密',
                   'HosieryThickness':'丝袜厚度', 'FuzzBrightness':'纤维提亮',
+                  'HosieryKnitContrast':'Y3 针织清晰度', 'HosieryKnitScale':'Y3 针织尺寸',
                   'FabricRoughnessVariation':'织物粗糙度变化', 'SkinRosiness':'皮肤粉嫩度',
                   'SkinHighlightWidth':'主高光范围倍率', 'SkinHighlightSoftness':'外围高光柔和度',
                   'SkinHighlightBlend':'柔光混合比例',
                   'SSSDetailPreservation':'鼻部等细节保留', 'SSSMaskFloor':'自动散射遮罩下限',
                   'WetAmount':'水渍强度','WetTiling':'水滴重复','WetRotation':'流痕方向（度）',
-                  'WetNormalStrength':'水滴凸起','WetRoughness':'水面粗糙度'}
+                  'WetNormalStrength':'水滴凸起','WetRoughness':'湿层粗糙度','WetReflection':'UE 湿膜反射强度',
+                  'FlushMask':'泛红遮罩值','FilmMask':'湿膜遮罩值','SSSScaleCm':'散射距离（cm）',
+                  'RainBeads':'W5 水珠密度','RainStreaks':'W5 流痕密度','RainFilm':'W5 湿膜量','RainGlint':'W5 卡通亮纹',
+                  'RainScale':'W5 水渍尺寸','RainSpeed':'W5 流速','RainTime':'W5 取样时间（秒）',
+                  'RainStopAt':'W5 停雨时刻（秒）','RainStopAge':'W5 停雨经过时间（秒）'}
         self.wet = W.QCheckBox('启用水滴与流痕')
         form.addRow('皮肤水渍', self.wet)
         self.params, self.param_rows = {}, {}
@@ -99,10 +167,13 @@ class CharacterPBRDialog(W.QDialog):
         for key, (low, high, default) in PARAMETERS.items():
             if key == 'WetEnabled': continue
             field = W.QDoubleSpinBox(); field.setRange(low, high)
-            field.setDecimals(4 if key == 'IrisDepth' else 3); field.setValue(default)
+            field.setDecimals(4 if key in ('IrisDepth', 'Roughness', 'WetRoughness') else 3); field.setValue(default)
             field.setSingleStep(.001 if key == 'IrisDepth' else 1 if high > 2 else .025)
             if key.startswith('SkinHighlight'):
                 field.setToolTip('双层GGX高光：主范围乘以表面粗糙度；柔和度扩展外围；混合比例增大时外围占比提高。应用到UE后写入该槽独立的Subsurface Profile，UE中打开实例的覆盖配置可实时编辑。光源尺寸和角度也会影响最终范围。')
+            if key in ('RainTime', 'RainStopAt', 'RainStopAge'):
+                field.setSpecialValueText({'RainTime': '随引擎时间', 'RainStopAt': '持续降雨',
+                                           'RainStopAge': '采用停雨时刻'}[key])
             self.params[key] = field
             row_widget = field
             if key == 'HosieryThickness':
@@ -128,7 +199,7 @@ class CharacterPBRDialog(W.QDialog):
         self.textures = W.QTableWidget(len(SEMANTICS), 4)
         self.textures.setHorizontalHeaderLabels(['贴图用途', '文件（留空使用自动）', '通道', '反转'])
         self.texture_fields = {}
-        titles = ('基础色','法线','粗糙度','金属度','AO','透明遮罩','自发光颜色','自发光遮罩','Sphere／MatCap','头发方向','虹膜遮罩','面部散射遮罩')
+        titles = ('基础色','法线','粗糙度','金属度','AO','透明遮罩','自发光颜色','自发光遮罩','Sphere／MatCap','头发方向','虹膜遮罩','面部散射遮罩','泛红遮罩','局部湿膜遮罩')
         for index, (semantic, title) in enumerate(zip(SEMANTICS, titles)):
             self.textures.setItem(index, 0, W.QTableWidgetItem(title))
             box = W.QWidget(); line = W.QHBoxLayout(box); line.setContentsMargins(0, 0, 0, 0)
@@ -203,7 +274,9 @@ class CharacterPBRDialog(W.QDialog):
         geometry = self.geometry_purpose(row, pbr)
         if row.get('geometry_purpose') and geometry.get('needs_review'):
             reasons += ['几何用途待确认：'+'；'.join(geometry['reasons'])]
-        status = {'white': ' · 缺图白模', 'needs_review': ' · 缺效果图，待复核'}.get(pbr.get('status'), '')
+        status = {'white': ' · 缺图白模', 'needs_review': ' · 待复核'}.get(pbr.get('status'), '')
+        if pbr.get('status') == 'needs_review' and pbr.get('missing_effects'):
+            status = ' · 缺效果图，待复核'
         if reasons and not status: status = ' · 待确认'
         manual = ' · 手动' if pbr.get('classification', {}).get('method') == 'manual_override' else ''
         item.setText(str(row['pmx_index'])+' · '+row['name']+'  ['+TYPES[pbr['type']]+']'+manual+status)
@@ -217,6 +290,10 @@ class CharacterPBRDialog(W.QDialog):
         # channels and inversion survive type changes and retain priority.
         value = {'type': self.kind.currentData(), 'alpha_mode': self.alpha.currentData(),
                  'matcap_mode': self.matcap.currentData(), 'textures': {}}
+        if self.surface.currentData() is not None:
+            value['surface_preset'] = self.surface.currentData()
+        if self.skin_tone.currentData() is not None:
+            value['skin_tone'] = self.skin_tone.currentData()
         for semantic, (path, channel, invert) in self.texture_fields.items():
             if path.text().strip():
                 value['textures'][semantic] = {'path': path.text().strip(), 'channel': channel.currentText(),
@@ -261,8 +338,15 @@ class CharacterPBRDialog(W.QDialog):
         else: self.geometry_entries.pop(str(row['pmx_index']), None)
         value = {'type': self.kind.currentData(), 'alpha_mode': self.alpha.currentData(),
                  'matcap_mode': self.matcap.currentData(), 'params': {}, 'textures': {}}
-        defaults = {key: row['pbr']['params'].get(key, DEFAULTS[row['pbr']['type']].get(key, default))
-                    for key, (_, _, default) in PARAMETERS.items()}
+        choice = self.surface.currentData()
+        if choice is not None and self.surface.isVisibleTo(self):
+            value['surface_preset'] = choice
+        tone = self.skin_tone.currentData()
+        if tone is not None and self.skin_tone.isVisibleTo(self):
+            value['skin_tone'] = tone
+        defaults = self.surface_baseline
+        if row['pbr'].get('surface_preset', 'classic') == self.effective_surface_preset() == 'classic':
+            defaults = self.source_baseline
         for key, field in self.params.items():
             if abs(field.value()-defaults[key]) > 1e-6:
                 value['params'][key] = field.value()
@@ -305,6 +389,13 @@ class CharacterPBRDialog(W.QDialog):
         for field, key, default in ((self.kind, 'type', 'auto'), (self.alpha, 'alpha_mode', 'auto'),
                                     (self.matcap, 'matcap_mode', 'source_auto')):
             field.setCurrentIndex(field.findData(saved.get(key, default)))
+        kind = saved.get('type', 'auto')
+        family = surface_family(pbr['type'] if kind == 'auto' else kind)
+        populate_surface_previews(self.surface, family, inherit=True, selected=saved.get('surface_preset'))
+        populate_skin_tone_previews(self.skin_tone, inherit=True, selected=saved.get('skin_tone'))
+        self.source_baseline = {key: pbr['params'].get(key, DEFAULTS[pbr['type']].get(key, default))
+                                for key, (_, _, default) in PARAMETERS.items()}
+        self.surface_baseline = self.source_baseline
         for key, field in self.params.items():
             default = pbr['params'].get(key, DEFAULTS[pbr['type']].get(key, PARAMETERS[key][2]))
             field.setValue(saved.get('params', {}).get(key, default))
@@ -372,44 +463,94 @@ class CharacterPBRDialog(W.QDialog):
         if self.loading or self.current is None:return
         self.store();self.refresh_preview()
 
+    def effective_surface_preset(self):
+        choice = self.surface.currentData()
+        if choice is not None:
+            return choice
+        pbr = self.snapshot['materials'][self.current]['pbr']
+        kind = pbr['type'] if self.kind.currentData() == 'auto' else self.kind.currentData()
+        family = surface_family(kind)
+        if family == 'skin' and pbr.get('surface_role') == 'lips' and pbr.get('face_parameter_source'):
+            return pbr.get('surface_preset', 'classic')
+        return self.settings_data.get(f'character_{family}_material', 'classic')
+
     def type_changed(self):
         if self.loading or self.current is None: return
         kind = self.kind.currentData()
         if kind == 'auto': kind = self.snapshot['materials'][self.current]['pbr']['type']
-        defaults = parameter_defaults(kind, self.scattering)
-        for key, (_, _, default) in PARAMETERS.items():
-            if key not in ('Opacity', 'WetEnabled'): self.params[key].setValue(defaults[key])
+        self.loading = True
+        populate_surface_previews(self.surface, surface_family(kind), inherit=True)
+        self.loading = False
+        self.surface_changed(reset=True)
         self.wet.setChecked(False)
+        self.refresh_preview()
+        self.update_parameter_visibility()
+
+    def surface_changed(self, _=None, *, reset=False):
+        if self.loading or self.current is None:
+            return
+        row = self.snapshot['materials'][self.current]
+        kind = self.kind.currentData()
+        if kind == 'auto':
+            kind = row['pbr']['type']
+        defaults = parameter_defaults(kind, self.scattering, self.effective_surface_preset())
+        previous = self.surface_baseline
+        explicit = self.entries.get(str(row['pmx_index']), {}).get('params', {})
+        self.loading = True
+        for key, (_, _, default) in PARAMETERS.items():
+            if key in ('Opacity', 'WetEnabled'):
+                continue
+            unchanged = key not in explicit and abs(self.params[key].value()-previous[key]) < .00051
+            if reset or unchanged:
+                self.params[key].setValue(defaults.get(key, default))
+        self.surface_baseline = {key: defaults.get(key, default) for key, (_, _, default) in PARAMETERS.items()}
+        self.surface_baseline['Opacity'] = previous['Opacity']
+        self.loading = False
         self.refresh_preview()
         self.update_parameter_visibility()
 
     def update_parameter_visibility(self):
         if self.texture_only:
+            self.form.setRowVisible(self.surface, False)
+            self.form.setRowVisible(self.skin_tone, False)
             for field in self.param_rows.values():self.form.setRowVisible(field,False)
             self.form.setRowVisible(self.wet,False)
             for i,semantic in enumerate(SEMANTICS):self.textures.setRowHidden(i,semantic not in ('base_color','sphere'))
             return
         kind = self.kind.currentData()
         if kind == 'auto': kind = self.snapshot['materials'][self.current]['pbr']['type']
+        family = surface_family(kind)
+        preset = self.effective_surface_preset()
+        warm = preset in WARM_SKIN_PRESETS
+        self.form.setRowVisible(self.surface, family is not None)
+        self.form.setRowVisible(self.skin_tone, family == 'skin')
         specialized = {'SSSStrength': ('skin','face'), 'SSSDetailPreservation': ('face',), 'SSSMaskFloor': ('face',), 'Anisotropy': ('hair','satin','hosiery'),
                        'HairDirection': ('hair',), 'IrisDepth': ('iris',), 'Fuzz': ('cloth',),
-                       'FabricDirection': ('satin','hosiery'), 'HosieryCoverage': ('hosiery',),
-                       'HosieryEdgeDensity': ('hosiery',),
-                       'HosieryThickness': ('hosiery',), 'FuzzBrightness': ('cloth',),
-                       'FabricRoughnessVariation': ('cloth','satin'), 'SkinRosiness': ('skin','face'),
+                       'FabricDirection': ('satin','hosiery'), 'FuzzBrightness': ('cloth',),
+                       'FabricRoughnessVariation': ('cloth','satin','hosiery'), 'SkinRosiness': ('skin','face'),
                        'SkinHighlightWidth': ('skin','face'), 'SkinHighlightSoftness': ('skin','face'),
                        'SkinHighlightBlend': ('skin','face'),
                        'ClearCoat': ('iris','sclera','eye_highlight','plastic','glass','teeth'),
                        'CoatRoughness': ('iris','sclera','eye_highlight','plastic','glass','teeth')}
         for key, kinds in specialized.items():
             self.form.setRowVisible(self.param_rows[key], kind in kinds)
+        for key in ('HosieryCoverage', 'HosieryEdgeDensity', 'HosieryThickness'):
+            self.form.setRowVisible(self.param_rows[key], kind == 'hosiery' and preset != Y3_TOE)
         alpha = self.alpha.currentData()
         if alpha == 'auto': alpha = self.snapshot['materials'][self.current]['pbr'].get('alpha_mode', 'opaque')
         for key in ('SkinHighlightWidth', 'SkinHighlightSoftness', 'SkinHighlightBlend'):
-            self.form.setRowVisible(self.param_rows[key], kind in ('skin','face') and alpha != 'translucent')
-        self.form.setRowVisible(self.wet, kind in ('skin', 'face'))
+            self.form.setRowVisible(self.param_rows[key], kind in ('skin','face') and alpha != 'translucent' and not warm)
+        self.form.setRowVisible(self.param_rows['SkinRosiness'], kind in ('skin','face') and not warm)
+        self.form.setRowVisible(self.wet, kind in ('skin', 'face') and not warm)
         for key, field in self.params.items():
-            if key.startswith('Wet'): self.form.setRowVisible(field, kind in ('skin', 'face'))
+            if key.startswith('Wet'):
+                self.form.setRowVisible(field, kind in ('skin', 'face') and (not warm or key in ('WetAmount', 'WetRoughness')))
+        for key in SURFACE_PARAMETERS:
+            visible = (preset in W5_PRESETS if key in RAIN_PARAMETERS else
+                       preset in Y3_PRESETS if key in Y3_KNIT_PARAMETERS else warm)
+            self.form.setRowVisible(self.param_rows[key], visible)
+        for semantic in ('skin_flush_mask', 'skin_film_mask'):
+            self.textures.setRowHidden(SEMANTICS.index(semantic), not warm)
         for semantic, kinds in (('direction', ('hair',)), ('iris_mask', ('iris',)), ('sss_mask', ('face',))):
             self.textures.setRowHidden(SEMANTICS.index(semantic), kind not in kinds)
 
@@ -441,7 +582,8 @@ class CharacterPBRDialog(W.QDialog):
         payload = {'model': self.snapshot['model'], 'model_sha256': self.snapshot['sha256'],
                    'pmx_index': row['pmx_index'], 'settings': {
                        'character_material_overrides': self.overrides,
-                       'character_pbr_options': settings.character_pbr_options}}
+                       'character_pbr_options': settings.character_pbr_options,
+                       'character_skin_color_version': settings.character_skin_color_version}}
         parent.execute(lambda: parent.controller.material_surface_command('character_pbr_apply',
                        project=settings.project, **payload),
                        lambda result: parent.log.appendPlainText('角色材质已应用：'+str(result['count'])+' 个槽；可撤销。'))

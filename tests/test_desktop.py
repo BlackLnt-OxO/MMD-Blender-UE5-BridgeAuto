@@ -336,6 +336,8 @@ def test_physics_bake_tab_detects_and_repairs(tmp_path,monkeypatch):
     assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/ue_camera_cut_baker.py').is_file()
     assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/process.py').is_file()
     assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/ue_usd.py').is_file()
+    assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/ue_character_rain.py').is_file()
+    assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/ue_character_nylon.py').is_file()
     assert read_json(project.with_suffix('.uproject.mmdb-backup'))==original
     install_ue_bridge(project,tmp_path/'home')
     assert len([p for p in read_json(project)['Plugins'] if p['Name']=='MMDBridge'])==1

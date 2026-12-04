@@ -16,6 +16,7 @@ from pathlib import Path
 SCHEMA = 2
 SUPPORTED_SCHEMAS = (1, 2)
 MMD_VERSION = "4.5.13"
+DEFAULT_SKIN_TONE = 'natural_light'
 
 
 def resource_root() -> Path:
@@ -304,6 +305,10 @@ class Settings:
     character_cel_color_mode: str = "role"
     character_soft_shadows: bool = True
     character_skin_scattering: str = 'balanced_v1'
+    character_skin_material: str = 'skin_w5_dry'
+    character_skin_color_version: int = 1
+    character_skin_tone: str = DEFAULT_SKIN_TONE
+    character_hosiery_material: str = 'classic'
     character_geometry_mode: str | None = 'weld_weighted_no_hair_weld'
     character_subdivision_enabled: bool = False
     character_geometry_candidate_scope: str = ''
@@ -455,11 +460,19 @@ class Settings:
             errors.append('材质转换时间预算必须为非负秒数（0=不限时）')
         if self.character_cel_color_mode not in ('role', 'neutral'):
             errors.append('未知内置卡通明暗配色方案')
-        from .character_pbr import validate_settings
+        from .character_pbr import SKIN_TONE_PRESETS, SURFACE_LIBRARY, validate_settings
         if type(self.character_soft_shadows) is not bool:
             errors.append('角色柔和阴影必须为布尔值')
         if self.character_skin_scattering not in ('legacy_v8', 'balanced_v1'):
             errors.append('未知角色皮肤散射预设')
+        if self.character_skin_material not in SURFACE_LIBRARY['skin']:
+            errors.append('未知角色皮肤材质')
+        if type(self.character_skin_color_version) is not int or self.character_skin_color_version not in (0, 1):
+            errors.append('未知角色皮肤色彩版本')
+        if self.character_skin_tone not in ('', *SKIN_TONE_PRESETS):
+            errors.append('未知角色肤色预设')
+        if self.character_hosiery_material not in SURFACE_LIBRARY['hosiery']:
+            errors.append('未知角色丝袜材质')
         try:
             validate_settings(self.character_pbr_options, self.character_material_overrides)
         except ValueError as exc:

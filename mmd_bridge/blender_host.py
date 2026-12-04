@@ -463,6 +463,8 @@ class Character:
             curve(camera_export.data,'lens',0,camera_values[:,6])
         from .character_geometry import prepare_character_geometry, resolved_geometry_signature
         export_meshes, geometry_receipt = prepare_character_geometry(export_meshes, self.manifest['materials'], self.cfg)
+        from .blender_character_pbr import append_skin_library
+        append_skin_library(export_meshes, self.manifest['materials'])
         self.manifest['character_geometry'] = geometry_receipt
         self.armature, self.meshes, self.camera = export_arm, export_meshes, camera_export
         atomic_json(self.bundle / "reference_samples.json", samples)

@@ -7,7 +7,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from .core import file_hash, resource_root, stable_id
+from .core import DEFAULT_SKIN_TONE, file_hash, resource_root, stable_id
 from .character_profiles import fingerprint
 
 VERSION = 9
@@ -16,6 +16,73 @@ DEFAULTS_VERSION = 6
 ALPHA_GRAPH_VERSION = 1
 PRESET = 'character_pbr'
 LABEL = '内置PBR角色'
+W5_RAIN = 'skin_w5_rain'
+W5_DRY = 'skin_w5_dry'
+W5_PRESETS = (W5_DRY, W5_RAIN)
+WARM_SKIN_PRESETS = ('skin_warm_wet', *W5_PRESETS)
+Y3_SHEER = 'hosiery_y3'
+Y3_TOE = 'hosiery_y3_toe'
+Y3_PRESETS = (Y3_SHEER, Y3_TOE)
+Y3_TOE_COLOR = (.019, .036, .074)
+SURFACE_LIBRARY = {
+    'skin': {'classic': ('亮面皮肤', 'skin_classic.png'),
+             'skin_warm_wet': ('柔光湿皮', 'skin_warm_wet.png'),
+             W5_DRY: ('哑光干皮', 'skin_w5_dry.png'),
+             W5_RAIN: ('W5 · 雨淋水痕', 'skin_w5_rain.png')},
+    'hosiery': {'classic': ('现有 PBR 丝袜', 'hosiery_classic.png'),
+                Y3_SHEER: ('Y3 · 半透尼龙', 'hosiery_y3.png'),
+                Y3_TOE: ('Y3 · 加厚袜尖', 'hosiery_y3_toe.png')},
+}
+SKIN_TONE_PRESETS = {
+    DEFAULT_SKIN_TONE: ('自然浅肤', (221, 172, 149), 'skin_w5_dry.png'),
+    'neutral_medium': ('中性肤色', (197, 153, 134), 'tone_neutral_medium.png'),
+    'warm_tan': ('暖棕肤色', (168, 116, 88), 'tone_warm_tan.png'),
+}
+WARM_WET_LIBRARY = 'Warm_Wet_Skin_Library.blend'
+WARM_SKIN_DEFAULTS = {'Roughness': .4275, 'Specular': .46, 'SSSStrength': .24,
+                      'SkinRosiness': 0., 'FlushMask': 0., 'SSSScaleCm': .38}
+W5_DRY_DEFAULTS = {'Roughness': .56, 'Specular': .245, 'SSSStrength': .135,
+                   'SSSScaleCm': .17, 'DetailStrength': .038}
+# Linear RGB gains relative to the shoulder swatch (212,154,145 sRGB).
+# The original W5 swatch was (220,164,120); dry v3 uses (221,172,149),
+# with a slight increase in lightness and chroma guided by ColorChecker light skin.
+W5_BASE_COLOR_GAIN = (1.0870608683, 1.1488333036, .6633290052)
+W5_DRY_BASE_COLOR_GAIN = (1.0982423840, 1.2766556804, 1.0614343329)
+# Each shader needs its own linear gains to match the approved W5 diffuse skin
+# tone with its usual roughness, scatter and rosiness.
+W5_MATCHED_SKIN_COLOR_GAINS = {
+    'classic': (1.1606321250, 1.8685510711, 1.3046349211),
+    'skin_warm_wet': (1.1185605799, 1.3036526169, 1.0576233774),
+}
+RAIN_PARAMETERS = {'RainBeads': (0., 1., .9), 'RainStreaks': (0., 1., .91), 'RainFilm': (0., 1., .44),
+                   'RainGlint': (0., 1., .87),
+                   'RainScale': (.35, 3., 1.05), 'RainSpeed': (0., 3., 1.),
+                   'RainTime': (-1., 3600., -1.), 'RainStopAt': (-1., 3600., -1.),
+                   'RainStopAge': (-1., 60., -1.)}
+_W5_DEFAULTS = {**WARM_SKIN_DEFAULTS, **W5_DRY_DEFAULTS,
+                **{key: entry[2] for key, entry in RAIN_PARAMETERS.items()},
+                'WetRoughness': .098, 'WetReflection': 1.62, 'FilmMask': 1.}
+Y3_KNIT_PARAMETERS = {'HosieryKnitContrast': (0., 1., .93), 'HosieryKnitScale': (.35, 2.5, 1.17)}
+SURFACE_DEFAULTS = {
+    'skin_warm_wet': {**WARM_SKIN_DEFAULTS, 'WetAmount': .88, 'WetRoughness': .1275,
+                      'WetReflection': 1., 'FilmMask': 0.},
+    W5_DRY: {**_W5_DEFAULTS, 'WetAmount': 0.},
+    W5_RAIN: {**_W5_DEFAULTS, 'WetAmount': .88},
+    Y3_SHEER: {'Roughness': .49, 'Specular': .35, 'Anisotropy': .63, 'DetailStrength': .052,
+               'HosieryCoverage': .56, 'HosieryEdgeDensity': .82, 'FabricRoughnessVariation': .095,
+               **{key: entry[2] for key, entry in Y3_KNIT_PARAMETERS.items()}},
+    Y3_TOE: {'Roughness': .76, 'Specular': .17, 'Anisotropy': .30, 'DetailStrength': .06,
+             'HosieryKnitContrast': .87, 'HosieryKnitScale': 1.22, 'FabricRoughnessVariation': .14},
+}
+SURFACE_RECIPE_VERSIONS = {'skin_warm_wet': 2, W5_DRY: 3, W5_RAIN: 2, Y3_SHEER: 4, Y3_TOE: 1}
+SURFACE_PARAMETERS = {'FlushMask': (0., 1., 0.), 'FilmMask': (0., 1., 0.), 'WetReflection': (0., 3., 1.),
+                      'SSSScaleCm': (0., 10., .38), **RAIN_PARAMETERS, **Y3_KNIT_PARAMETERS}
+
+
+def surface_family(kind):
+    return 'skin' if kind in ('skin', 'face') else 'hosiery' if kind == 'hosiery' else None
+
+
 SKIN_SCATTERING = {
     'legacy_v8': {'face': .3, 'skin': .4, 'surface_albedo': (.8, .56, .48),
                   'mean_free_path_color': (1., .32, .17)},
@@ -31,7 +98,8 @@ TYPES = {
     'rubber': '橡胶', 'glass': '玻璃／宝石', 'generic': '通用PBR',
 }
 SEMANTICS = ('base_color', 'normal', 'roughness', 'metallic', 'ao', 'opacity',
-             'emission', 'emission_mask', 'sphere', 'direction', 'iris_mask', 'sss_mask')
+             'emission', 'emission_mask', 'sphere', 'direction', 'iris_mask', 'sss_mask',
+             'skin_flush_mask', 'skin_film_mask')
 PARAMETERS = {
     'Roughness': (.02, 1., .55), 'Metallic': (0., 1., 0.), 'Specular': (0., 1., .4),
     'DetailStrength': (0., 1., .08), 'DetailTiling': (1., 300., 45.),
@@ -53,6 +121,7 @@ PARAMETERS = {
     'WetEnabled': (0., 1., 0.), 'WetAmount': (0., 1., 1.),
     'WetTiling': (.1, 100., 8.), 'WetRotation': (-360., 360., 0.),
     'WetNormalStrength': (0., 2., 1.), 'WetRoughness': (.02, .5, .04),
+    **SURFACE_PARAMETERS,
 }
 DEFAULTS = {
     'skin': {'Roughness': .34, 'Specular': .42, 'DetailStrength': .065, 'SSSStrength': .4,
@@ -95,12 +164,47 @@ def detail_map_names(kind):
     return {'detail_normal': 'hair_normal.png' if kind == 'hair' else 'micro_normal.png'}
 
 
-def parameter_defaults(kind, scattering='legacy_v8'):
-    result = {key: default for key, (_, _, default) in PARAMETERS.items()}
+def parameter_defaults(kind, scattering='legacy_v8', surface_preset='classic'):
+    result = {key: default for key, (_, _, default) in PARAMETERS.items() if key not in SURFACE_PARAMETERS}
     result.update(DEFAULTS[kind])
     if kind in ('skin', 'face'):
         result['SSSStrength'] = SKIN_SCATTERING[scattering][kind]
+    result.update(SURFACE_DEFAULTS.get(surface_preset, {}))
     return result
+
+
+def base_color_tint(record, *, white=False):
+    pbr = record['character_material']['pbr']
+    has_texture = 'base_color' in record.get('textures', {})
+    source = record.get('mmd', {}).get('diffuse_color', (1., 1., 1.))
+    tint = (1., 1., 1.) if has_texture else tuple(source[:3])
+    if white:
+        return tint
+    preset = pbr.get('surface_preset')
+    recipe = pbr.get('surface_recipe_version', 1)
+    tone = pbr.get('skin_tone')
+    gains = None
+    if preset in W5_PRESETS and (tone or (preset == W5_DRY and recipe >= 3)):
+        gains = W5_DRY_BASE_COLOR_GAIN
+    elif preset in W5_PRESETS and recipe >= 2:
+        gains = W5_BASE_COLOR_GAIN
+    elif tone or pbr.get('skin_color_version') == 1:
+        gains = W5_MATCHED_SKIN_COLOR_GAINS.get(preset or 'classic')
+    if gains and pbr.get('textures', {}).get('base_color', {}).get('kind') != 'manual':
+        if tone in SKIN_TONE_PRESETS and tone != DEFAULT_SKIN_TONE:
+            target = SKIN_TONE_PRESETS[tone][1]
+            anchor = SKIN_TONE_PRESETS[DEFAULT_SKIN_TONE][1]
+            gains = tuple(gain * _srgb_channel_to_linear(new) / _srgb_channel_to_linear(old)
+                          for gain, new, old in zip(gains, target, anchor, strict=True))
+        return tuple(channel * gain for channel, gain in zip(tint, gains, strict=True))
+    if preset == Y3_TOE and not has_texture and tint == (1., 1., 1.):
+        return Y3_TOE_COLOR
+    return tint
+
+
+def _srgb_channel_to_linear(channel):
+    value = channel / 255.
+    return value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4
 
 
 def skin_highlight_profile(params):
@@ -247,6 +351,10 @@ def validate_override(value):
         raise ValueError('未知透明模式')
     if value.get('matcap_mode', 'source_auto') not in ('source_auto', 'on', 'off'):
         raise ValueError('未知MatCap模式')
+    if value.get('surface_preset', 'classic') not in ('classic', *SURFACE_DEFAULTS):
+        raise ValueError('未知皮肤或丝袜材质预设')
+    if 'skin_tone' in value and value['skin_tone'] not in tuple(SKIN_TONE_PRESETS):
+        raise ValueError('未知角色肤色预设')
     for key, number in value.get('params', {}).items():
         if key not in PARAMETERS or type(number) not in (int, float) or not math.isfinite(number):
             raise ValueError('无效PBR参数: ' + key)
@@ -327,14 +435,20 @@ def plan(record, cfg, model_hash, files=()):
     previous = record.get('character_material', {}).get('pbr', {})
     generated = previous.get('generated_defaults', {}) if previous.get('type') == kind else {}
     scattering = cfg.get('character_skin_scattering', 'legacy_v8')
-    params = parameter_defaults(kind, scattering)
     face_source = previous.get('face_parameter_source', {}) if kind == 'face' and evidence.get('surface_role') == 'lips' else {}
     if face_source.get('model_sha256') != model_hash:
         face_source = {}
     scattering = face_source.get('skin_scattering', scattering)
+    family = surface_family(kind)
+    inherited_preset = face_source.get('surface_preset', cfg.get(f'character_{family}_material', 'classic'))
+    preset = override.get('surface_preset', inherited_preset)
+    if preset not in SURFACE_LIBRARY.get(family, {}):
+        preset = 'classic'
+    params = parameter_defaults(kind, scattering, preset)
     # Keep the imported face defaults during a later single-slot edit. Explicit
     # lip overrides and source visibility still take precedence below.
-    params.update(face_source.get('params', {}))
+    if preset == face_source.get('surface_preset', 'classic'):
+        params.update(face_source.get('params', {}))
     params.update({key: value for key, value in generated.items()
                    if key in ('DetailTiling', 'WetTiling', 'WetRotation', 'FabricDirection')})
     params['Opacity'] = float(record.get('mmd', {}).get('diffuse_alpha', 1.))
@@ -349,6 +463,8 @@ def plan(record, cfg, model_hash, files=()):
         if semantic in SEMANTICS:
             bound[semantic] = {'path': spec['path'], 'channel': 'rgb' if semantic in ('base_color', 'normal', 'sphere', 'direction', 'emission') else 'r', 'kind': 'pmx'}
     for semantic, spec in override.get('textures', {}).items():
+        if semantic in ('skin_flush_mask', 'skin_film_mask') and preset not in WARM_SKIN_PRESETS:
+            continue
         bound[semantic] = dict(spec, kind='manual')
     generated_direction = previous.get('textures', {}).get('direction', {})
     if kind == 'hair' and 'direction' not in bound and generated_direction.get('kind') == 'generated':
@@ -403,12 +519,42 @@ def plan(record, cfg, model_hash, files=()):
         result['surface_role'] = 'lips'
         if face_source:
             result['face_parameter_source'] = copy.deepcopy(face_source)
+    if preset != 'classic':
+        result['surface_preset'] = preset
+        recipe = SURFACE_RECIPE_VERSIONS[preset]
+        if preset == W5_DRY and previous.get('surface_preset') == W5_DRY:
+            # Editing an existing dry skin keeps the color recipe stored with it.
+            recipe = previous.get('surface_recipe_version', 1)
+        result['surface_recipe_version'] = recipe
+        if preset == Y3_SHEER and alpha != 'translucent' and params['Opacity'] > 0:
+            result['issues'].append('Y3 丝袜的透肤需要半透明和下面的皮肤网格，当前槽沿用源透明模式')
+            if result['status'] == 'ready':
+                result['status'] = 'needs_review'
     if missing_effects:
         result['missing_effects'] = missing_effects
         result['issues'].extend('PMX效果贴图缺失，保留可用基础色: '+item['reference'] for item in missing_effects)
         result['matcap'].update(source_requested=True, available=False)
     if kind in ('skin', 'face') and scattering != 'legacy_v8':
         result['skin_scattering'] = scattering
+    if family == 'skin':
+        role_tone = cfg.get('character_skin_tone', '')
+        inherited_tone = role_tone
+        if face_source and face_source.get('surface_preset', 'classic') == preset:
+            inherited_tone = face_source.get('skin_tone', '')
+        tone = override.get('skin_tone', inherited_tone)
+        if role_tone in SKIN_TONE_PRESETS:
+            result['role_skin_tone'] = role_tone
+        if tone in SKIN_TONE_PRESETS:
+            result['skin_tone'] = tone
+    if family == 'skin' and preset in W5_MATCHED_SKIN_COLOR_GAINS:
+        color_version = cfg.get('character_skin_color_version', 0)
+        if face_source and face_source.get('surface_preset', 'classic') == preset:
+            color_version = face_source.get('skin_color_version', 0)
+        elif surface_family(previous.get('type')) == 'skin' and previous.get('surface_preset', 'classic') == preset:
+            # Keep the imported color during an edit of the same skin preset.
+            color_version = previous.get('skin_color_version', 0)
+        if color_version:
+            result['skin_color_version'] = color_version
     if previous.get('type') == kind:
         for key in ('surface_scale', 'face_scattering_source', 'direction_source'):
             semantic = {'face_scattering_source': 'sss_mask', 'direction_source': 'direction'}.get(key)
@@ -453,6 +599,9 @@ def inherit_lip_face_defaults(records, cfg, model_hash):
             face = min(candidates, key=lambda item: item['pmx_index'])
             source = face['character_material']['pbr']
             override = override_for(cfg, model_hash, row['pmx_index'])
+            source_preset = source.get('surface_preset', 'classic')
+            if override.get('surface_preset', source_preset) != source_preset:
+                continue
             explicit = override.get('params', {})
             opacity = pbr['params']['Opacity']
             pbr['params'] = copy.deepcopy(source['params'])
@@ -462,6 +611,24 @@ def inherit_lip_face_defaults(records, cfg, model_hash):
             pbr['face_parameter_source'] = {'pmx_index': face['pmx_index'], 'name': face['name'],
                                           'model_sha256': model_hash, 'params': copy.deepcopy(source['params']),
                                           'skin_scattering': source.get('skin_scattering', 'legacy_v8')}
+            if source_preset != 'classic':
+                pbr['surface_preset'] = source_preset
+                pbr['surface_recipe_version'] = source['surface_recipe_version']
+                pbr['face_parameter_source']['surface_preset'] = source_preset
+            else:
+                pbr.pop('surface_preset', None)
+                pbr.pop('surface_recipe_version', None)
+            if 'skin_color_version' in source:
+                pbr['skin_color_version'] = source['skin_color_version']
+                pbr['face_parameter_source']['skin_color_version'] = source['skin_color_version']
+            else:
+                pbr.pop('skin_color_version', None)
+            if 'skin_tone' in source:
+                pbr['face_parameter_source']['skin_tone'] = source['skin_tone']
+            if 'skin_tone' not in override:
+                pbr.pop('skin_tone', None)
+                if 'skin_tone' in source:
+                    pbr['skin_tone'] = source['skin_tone']
             if 'skin_scattering' in source:
                 pbr['skin_scattering'] = source['skin_scattering']
             else:

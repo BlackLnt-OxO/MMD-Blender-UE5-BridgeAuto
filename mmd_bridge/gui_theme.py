@@ -1,5 +1,6 @@
 """Apply the application palette to native window frames as well as Qt dialogs."""
 import ctypes
+from math import ceil
 
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 
@@ -37,7 +38,14 @@ class HoverTip(W.QLabel):
         self.ensurePolished()
         screen = W.QApplication.screenAt(position) or source.screen()
         bounds = screen.availableGeometry().adjusted(8, 8, -8, -8)
-        natural = max(self.fontMetrics().horizontalAdvance(line) for line in text.splitlines()) + 28
+        if '<img ' in text:
+            document = G.QTextDocument()
+            document.setDefaultFont(self.font())
+            document.setDocumentMargin(0.)
+            document.setHtml(text)
+            natural = ceil(document.idealWidth()) + 30
+        else:
+            natural = max(self.fontMetrics().horizontalAdvance(line) for line in text.splitlines()) + 28
         width = min(480, max(100, natural), bounds.width())
         self.setFixedWidth(width)
         self.resize(width, self.heightForWidth(width))

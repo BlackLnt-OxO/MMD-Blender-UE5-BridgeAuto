@@ -3,8 +3,8 @@ from dataclasses import asdict
 
 import pytest
 
-from mmd_bridge.character_pbr import plan, SKIN_SCATTERING
-from mmd_bridge.core import Settings
+from mmd_bridge.character_pbr import plan, SKIN_SCATTERING, W5_DRY, W5_RAIN
+from mmd_bridge.core import DEFAULT_SKIN_TONE, Settings
 
 
 def record(name='Face', index=0):
@@ -14,7 +14,7 @@ def record(name='Face', index=0):
 
 @pytest.mark.parametrize('name,kind,expected', [('Face','face',.27),('Body','skin',.35)])
 def test_new_import_midpoint_scattering_and_explicit_override(name,kind,expected):
-    settings=asdict(Settings())
+    settings=asdict(Settings(character_skin_material='classic'))
     result=plan(record(name),settings,'model')
     assert result['skin_scattering']=='balanced_v1'
     assert result['params']['SSSStrength']==expected
@@ -37,7 +37,9 @@ def test_legacy_settings_and_cached_records_keep_original_scattering():
     assert old['params']['SSSStrength']==.3
     source['character_material']['pbr']=copy.deepcopy(old)
     assert plan(source,{},'model')==old
-    legacy=asdict(Settings(character_skin_scattering='legacy_v8'))
+    legacy=asdict(Settings(character_skin_scattering='legacy_v8', character_skin_material='classic'))
+    legacy.pop('character_skin_color_version')
+    legacy.pop('character_skin_tone')
     assert plan(record(),legacy,'model')==old
 
 
@@ -57,6 +59,9 @@ def test_import_controls_default_off_roundtrip_and_legacy_restore(monkeypatch,tm
     app=W.QApplication.instance() or W.QApplication([])
     window=Window()
     try:
+        assert window.settings().character_skin_material == W5_DRY
+        assert window.settings().character_skin_color_version == 1
+        assert window.settings().character_skin_tone == DEFAULT_SKIN_TONE
         assert window.settings().character_soft_shadows is True
         assert window.settings().character_subdivision_enabled is False
         geometry=window.inputs['character_geometry_mode']
@@ -75,7 +80,18 @@ def test_import_controls_default_off_roundtrip_and_legacy_restore(monkeypatch,tm
         window.apply_settings({},existing_job=True)
         assert window.settings().character_subdivision_enabled is False
         assert window.settings().character_skin_scattering=='legacy_v8'
+        assert window.settings().character_skin_material == 'classic'
+        assert window.settings().character_skin_color_version == 0
+        assert window.settings().character_skin_tone == ''
+        window.apply_settings({'character_skin_material':W5_RAIN},existing_job=True)
+        assert window.settings().character_skin_material == W5_RAIN
         window.apply_settings(asdict(Settings()))
+        assert window.settings().character_skin_material == W5_DRY
+        assert window.settings().character_skin_color_version == 1
+        assert window.settings().character_skin_tone == DEFAULT_SKIN_TONE
+        window.apply_settings(dict(asdict(Settings()), character_skin_tone='warm_tan'))
+        assert window.settings().character_skin_tone == 'warm_tan'
+        assert window.inputs['character_skin_material'].count() == 3
         assert window.settings().character_soft_shadows is True
         assert window.settings().character_skin_scattering=='balanced_v1'
         assert window.settings().character_subdivision_enabled is False

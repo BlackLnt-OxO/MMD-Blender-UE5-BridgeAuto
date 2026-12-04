@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 from . import __version__
-from .core import Settings, read_json, atomic_json, file_hash, desktop_folder, resource_root
+from .core import DEFAULT_SKIN_TONE, Settings, read_json, atomic_json, file_hash, desktop_folder, resource_root
 from .controller import Controller, app_home, bridge_status, install_ue_bridge, running_projects
 from .controller import MissingUpstreamPlugins, install_upstream_plugins
 from .discovery import discover, discover_mmdbridge
@@ -91,6 +91,7 @@ class Window(W.QMainWindow):
         self.workers = []
         self.manual_paths = read_json(self.controller.home/'software.json') if (self.controller.home/'software.json').exists() else []
         self.inputs = {}
+        self.character_skin_color_version = Settings().character_skin_color_version
         self.character_pbr_options = {}
         self.character_material_overrides = {}
         self.character_custom_materials = {}
@@ -524,6 +525,13 @@ class Window(W.QMainWindow):
         scattering.setToolTip('中间散射采用原暖色版与柔和阴影版的参数中值；可继续逐材质调整散射强度和粉嫩度。')
         self.inputs['character_skin_scattering'] = scattering
         p.addRow('皮肤散射默认值', scattering)
+        from .character_pbr_dialog import skin_tone_picker, surface_picker
+        self.inputs['character_skin_material'] = surface_picker('skin')
+        p.addRow('皮肤材质', self.inputs['character_skin_material'])
+        self.inputs['character_skin_tone'] = skin_tone_picker()
+        p.addRow('肤色预设', self.inputs['character_skin_tone'])
+        self.inputs['character_hosiery_material'] = surface_picker('hosiery')
+        p.addRow('丝袜材质', self.inputs['character_hosiery_material'])
         soft_shadows = W.QCheckBox('导入角色时使用柔和阴影')
         soft_shadows.setChecked(True)
         soft_shadows.setToolTip('内置PBR角色的新预览关卡使用柔光；有场景时柔化工具导入灯光的投影，保留强度与位置。关闭可保留原灯光设置。')
@@ -2107,6 +2115,7 @@ class Window(W.QMainWindow):
         if data.get('character_backend') == 'mmd2unreal' and len(data['supplementary_motions']) <= 1:
             data['supplementary_motions'] = []  # Retain the official single-expression import path.
         data['character_pbr_options'] = self.character_pbr_options
+        data['character_skin_color_version'] = self.character_skin_color_version
         data['character_material_overrides'] = self.character_material_overrides
         data['character_custom_materials'] = self.character_custom_materials
         data['character_geometry_overrides'] = self.character_geometry_overrides
@@ -2213,7 +2222,8 @@ class Window(W.QMainWindow):
         selected = self.inputs['character_material_profile'].currentData()
         for key in ('character_master_material', 'eye_master_material'):
             self.inputs[key].parentWidget().setEnabled(selected not in ('ue_official_toon', 'character_pbr', 'builtin_cel'))
-        for key in ('character_skin_scattering', 'character_soft_shadows', 'character_geometry_mode'):
+        for key in ('character_skin_scattering', 'character_soft_shadows', 'character_geometry_mode',
+                    'character_skin_material', 'character_skin_tone', 'character_hosiery_material'):
             if key in self.inputs:
                 self.inputs[key].setEnabled(selected == 'character_pbr')
         self.inputs['character_cel_color_mode'].setEnabled(selected == 'builtin_cel')
@@ -2238,6 +2248,13 @@ class Window(W.QMainWindow):
         self.remember_character_rows()
 
     def _apply_settings(self,data, existing_job=False):
+        if existing_job:
+            self.character_skin_color_version = data.get('character_skin_color_version', 0)
+        elif 'character_skin_color_version' in data or 'character_material_profile' in data:
+            self.character_skin_color_version = data.get('character_skin_color_version', Settings().character_skin_color_version)
+        if existing_job or 'character_material_profile' in data:
+            data = {'character_skin_material': 'classic', 'character_hosiery_material': 'classic',
+                    'character_skin_tone': '' if existing_job else DEFAULT_SKIN_TONE, **data}
         if 'character_material_preset' not in data and (existing_job or 'model' in data or 'character_material_profile' in data):
             data = dict(data, character_material_preset='')
         if 'character_custom_materials' not in data and ('character_material_profile' in data or existing_job):
@@ -2287,6 +2304,18 @@ class Window(W.QMainWindow):
             if isinstance(w,W.QLineEdit):
                 w.setText(str(value))
             elif isinstance(w,W.QComboBox):
+                if key == 'character_skin_material':
+                    from .character_pbr import SURFACE_LIBRARY
+                    from .character_pbr_dialog import populate_surface_previews
+                    if value in SURFACE_LIBRARY['skin']:
+                        populate_surface_previews(w, 'skin', selected=value)
+                    continue
+                if key == 'character_skin_tone':
+                    from .character_pbr import SKIN_TONE_PRESETS
+                    from .character_pbr_dialog import populate_skin_tone_previews
+                    if value in ('', *SKIN_TONE_PRESETS):
+                        populate_skin_tone_previews(w, selected=value)
+                    continue
                 if key in ('blender','unreal','character_material_profile') and value and w.findData(value)<0:
                     w.addItem('任务配置 · '+str(value),value)
                 if w.findData(value)>=0:
@@ -2339,7 +2368,7 @@ class Window(W.QMainWindow):
             "scene_scale", "scene_light_scale", "scene_frame", "scene_format", "material_strategy", "material_workflow",
             "restore_scene_appearance", "scene_render_pipeline", "ue_render_memory_profile", "foliage_distance_scale", "thin_surface_scattering", "fog_density_scale", "fog_occlusion_quality", "scene_exposure_offset", "volume_resolution", "world_volume_distance",
             "scene_master_material", "character_master_material", "eye_master_material", "character_material_profile", "character_cel_color_mode", "character_material_profiles_dir",
-            "export_validation_policy", "character_material_preset", "character_custom_materials", "character_pbr_options", "character_material_overrides", "character_geometry_overrides", "character_geometry_mode", "character_geometry_candidate_scope", "character_soft_shadows", "character_skin_scattering", "character_subdivision_enabled",
+            "export_validation_policy", "character_material_preset", "character_custom_materials", "character_pbr_options", "character_material_overrides", "character_geometry_overrides", "character_geometry_mode", "character_geometry_candidate_scope", "character_soft_shadows", "character_skin_scattering", "character_skin_material", "character_skin_color_version", "character_skin_tone", "character_hosiery_material", "character_subdivision_enabled",
             "use_scene_master_material", "bake_resolution", "material_bake_fallback", "material_complex_strategy", "material_conversion_timeout",
             "usd_payload_triangle_budget", "scene_import_profile", "optimize_usd_scatter", "exact_collision", "collision_min_scene_ratio", "content_root",
         }
