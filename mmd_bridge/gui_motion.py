@@ -221,11 +221,13 @@ class MotionEffects(C.QObject):
             return False
         if kind in (C.QEvent.MouseButtonPress, C.QEvent.MouseButtonRelease) and event.button() != C.Qt.LeftButton:
             return False
-        primary = (widget.objectName() in ('primary', 'workflow')
+        if widget.objectName() in ('danger','projectNav') or widget.isChecked():
+            return False
+        primary = (widget.objectName() == 'primary' or widget.property('emphasis')
                    or isinstance(widget, W.QPushButton) and widget.isDefault())
-        normal, hover, pressed = ('#e0e1e6', '#f1f1f4', '#c4c7cf') if primary else (
-            ('#28292d', '#33353c', '#3e4047') if isinstance(widget, W.QToolButton)
-            else ('#303136', '#3b3d44', '#494b53'))
+        normal, hover, pressed = ('#39C6E8', '#68D8F2', '#c4c7cf') if primary else (
+            ('#1D2027', '#33353c', '#19394A') if isinstance(widget, W.QToolButton)
+            else ('#2B313D', '#3b3d44', '#404958'))
         color = pressed if kind == C.QEvent.MouseButtonPress else (
             normal if kind == C.QEvent.Leave or (kind == C.QEvent.MouseButtonRelease and not widget.underMouse()) else hover)
 

@@ -16,12 +16,14 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 
 *v0.3.0 界面截图，素材路径为示例。[截图说明](docs/images/gui-v0.3.0/README.md)。*
 
+当前源码使用[新版桌面工作台](docs/DESKTOP_WORKBENCH.md)。请从仓库运行 `start.cmd` 体验。以下发行包步骤和截图仍对应旧界面。
+
 ## 快速开始
 
 1. 下载 `MMDBridgeForUE-Windows-x64.zip`，**完整解压**，打开 `MMDBridgeForUE.exe`。普通使用不用另装 Python；不要只复制 EXE。
 2. 发行包使用 **Blender 5.2.x、UE 5.8.x**。当前源码也支持 Blender 5.3.x。导入角色还需要 [rintrint/mmdbridge 的 Release 配套程序](https://github.com/rintrint/mmdbridge/releases)，它与本工具的 UE 桥接插件不同。
 3. 在 **素材与软件** 中选择软件和 `.uproject`。首次使用工程，先保存并关闭 UE，点击 **安装 UE 桥接插件**，重新打开工程，再点 **连接所选项目**。
-4. 填入 **PMX 模型、动作 VMD、Blender 场景**。补充动作 VMD（表情、眼神、口型等，可多选）、镜头 VMD 可选。MMDBridge 安装目录支持 **自动检测**；临时中转目录可留空。
+4. 按需选择 **PMX 模型、动作 VMD、Blender 场景**。当前源码支持只选 PMX，主动作和补充动作都留空即可按绑定姿势导入。补充动作 VMD（表情、眼神、口型等，可多选）、镜头 VMD 可选。MMDBridge 安装目录支持 **自动检测**；临时中转目录可留空。
 5. 在 **参数** 中确认帧范围和画幅，在左侧 **工作区 → 角色设置** 中确认角色材质。默认使用第二项 **内置PBR角色**；具体要求见 [角色材质](docs/CHARACTER_MATERIALS.md)。
 6. 点击 **走全流程**，在 **任务与日志** 查看进度。完成后到 UE 检查关卡、序列和画面。
 
@@ -37,7 +39,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 
 | 功能 | 说明 |
 | --- | --- |
-| 角色与物理动画 | PMX、VMD 经 MMDBridge 烘焙，再由 Blender 导出模型和动画双 FBX；支持有序补充动作及多角色独立合并。 |
+| 角色与物理动画 | 仅选 PMX 直接导入骨骼网格。带动作时由 MMDBridge 烘焙并由 Blender 导出双 FBX。多角色可以混用两种方式。 |
 | Blender 场景 | 导出参考帧的最终几何、修改器与实例，生成 USD 场景，并转换材质、灯光和雾。 |
 | VMD 镜头 | 导入 VMD 镜头，生成可在 UE Sequencer 中编辑的镜头轨道。 |
 | 材质配置与卡通 | 保存 UE 实际手调参数、按槽位复用与撤销；可选三层 Cel、MatCap 和 A／B 配色。 |

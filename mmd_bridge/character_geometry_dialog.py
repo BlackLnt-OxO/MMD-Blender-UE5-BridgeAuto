@@ -10,6 +10,8 @@ class GeometrySelectionDialog(W.QDialog):
         self.resize(1100, 680)
         self.report = report; self.items = []
         layout = W.QVBoxLayout(self)
+        from .desktop_theme import dialog_heading
+        dialog_heading(layout,'核对几何部件','person')
         missing = '；'.join(Path(m['model']).name+'：'+'、'.join(m.get('missing_regions',[]))
                            for m in report['models'] if m.get('missing_regions'))
         hint = W.QLabel(('未单独识别：'+missing+'。这些区域可能与其它部件合并。' if missing else '')+

@@ -4,10 +4,13 @@
 
 ## 三条主数据流
 
+角色子任务用 model_only_version=1 声明仅模型模式。导出清单、FBX 回读和 UE 回执要与任务身份和文件哈希相符。组合装配验证实际网格和骨架。缺少该标记的原有双 FBX 任务仍需动画。
+
 ```text
 Qt GUI / Settings
   └─ Controller：任务、子进程、日志、检查点
-      ├─ 角色：PMX / VMD → MMDBridge 物理烘焙 → Blender → 模型与动画 FBX → UE
+      ├─ 仅模型：PMX → Blender → 带骨架和形态键的模型 FBX → UE 绑定姿势
+      ├─ 带动作角色：PMX / VMD → MMDBridge 物理烘焙 → Blender → 模型与动画 FBX → UE
       ├─ 场景：Blender 最终求值 → USD、材质与贴图 → UE
       └─ 镜头：VMD → Blender 采样 → UE Level Sequence
 ```
@@ -21,6 +24,9 @@ UE 通过本地文件邮箱接收请求并返回状态。PhysicsBakeFix、Frame 
 | 路径 | 职责 |
 | --- | --- |
 | `mmd_bridge/app.py` | Qt 页面、控件、操作连接和配置 |
+| `desktop_flow.py`、`desktop_theme.py` | 输入检查、界面状态、主题、SVG 与弹窗组件 |
+| `bridge_protocol.py`、`task_stop.py` | 运行模块清单、请求互斥与归属、回执、协作取消和强制结束前核验 |
+| `camera_contract.py` | 镜头检查点、采样完整性与 UE 回执校验 |
 | `gui_motion.py`、`gui_theme.py` | 折叠、页面、按钮、滚动条动效与窗口／悬停提示样式 |
 | `core.py` | Settings、任务数据、路径、资源根目录和原子写入 |
 | `controller.py` | 子进程、UE 连接、停止与恢复、材质和渲染调度 |

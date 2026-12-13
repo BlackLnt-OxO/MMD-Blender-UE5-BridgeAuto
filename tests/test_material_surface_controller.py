@@ -16,11 +16,12 @@ def connected(tmp_path, monkeypatch):
                  'code_hashes': {n: file_hash(resource_root()/'mmd_bridge'/n) for n in UE_CODE_MODULES}}
     atomic_json(box/'heartbeat.json', heartbeat)
     monkeypatch.setattr(module.process, 'pid_exists', lambda pid: pid == 111)
+    monkeypatch.setattr(module.process, 'process_exited', lambda pid: pid == 222)
     def respond(path, value):
         atomic_json(path, value)
         if path.name == 'material_surface_request.json':
             atomic_json(box/'material_surface_response.json', {'id': value['id'], 'state': 'complete', 'result': {'targets': []}})
-    monkeypatch.setattr(module, 'atomic_json', respond)
+    monkeypatch.setattr('mmd_bridge.bridge_protocol.atomic_json', respond)
     return controller, box, heartbeat
 
 

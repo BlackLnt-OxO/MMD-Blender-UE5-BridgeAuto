@@ -25,14 +25,17 @@ def geometry_input_settings(cfg, job_folder, data=None):
     The job flag is written only for new jobs. Historical checkpoints retain
     their prepared-PMX lookup, including the original version-4 signature.
     """
-    from .core import file_hash, read_json
+    from .core import file_hash, read_json, model_only_job
     from .effective_inputs import resolve_character_inputs
     original = cfg.get('model', '')
-    model, motion, _ = resolve_character_inputs(cfg, job_folder)
-    result = dict(cfg, model=model, motion=motion)
     if data is None:
         path = Path(job_folder)/'job.json'
         data = read_json(path) if path.is_file() else {}
+    if model_only_job(data):
+        model, motion = original, ''
+    else:
+        model, motion, _ = resolve_character_inputs(cfg, job_folder)
+    result = dict(cfg, model=model, motion=motion)
     version = data.get('geometry_input_identity_version', 0)
     if version not in (0, 1):
         raise ValueError('未知角色几何输入身份版本')

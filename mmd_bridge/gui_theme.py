@@ -132,6 +132,9 @@ class WindowFrames(C.QObject):
         owner = widget
         while owner.parentWidget() is not None:
             owner = owner.parentWidget()
+        if isinstance(widget,W.QDialog) and hasattr(owner,'motion'):
+            bounds = widget.screen().availableGeometry().size()
+            widget.resize(min(widget.width(), bounds.width()-32), min(widget.height(), bounds.height()-64))
         if hasattr(owner, 'motion') and widget.windowType() in (C.Qt.Window, C.Qt.Dialog):
             owner.motion.prepare_widgets(widget)
         if (widget.windowType() in (C.Qt.Window, C.Qt.Dialog)
@@ -141,8 +144,8 @@ class WindowFrames(C.QObject):
             apply.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
             apply.restype = ctypes.c_long
             applied = True
-            caption = 0x2d2928 if isinstance(widget, W.QMainWindow) else 0x242120
-            for attribute, value in ((20, 1), (34, 0x4b4442), (35, caption), (36, 0xf0eeee)):
+            caption = 0x27201D if isinstance(widget, W.QMainWindow) else 0x1E1917
+            for attribute, value in ((20, 1), (34, 0x4D3E36), (35, caption), (36, 0xF7F1ED)):
                 color = ctypes.c_uint(value)
                 applied &= apply(int(widget.winId()), attribute, ctypes.byref(color), ctypes.sizeof(color)) == 0
             widget.setProperty('nativeThemeApplied', applied)

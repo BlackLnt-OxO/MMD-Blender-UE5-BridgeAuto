@@ -110,3 +110,100 @@ def sample(m, uv, *, interlock=False, ribbed=False):
         m.connect(result, glint, 'Input')
         glint = m.op('Multiply', glint, strength)
     return delta, offset, glint
+
+
+# Signed, mean-subtracted weft/warp coverage, slopes and a reflection mask.
+# Every feature is anchored in UV space. Integrate to the mean before Nyquist.
+FINE = r"""
+float s,c;
+sincos(radians(Direction-90.),s,c);
+float2 p = mul(float2x2(c,-s,s,c),UV) * Count;
+p += .032*sin(p.yx*float2(1.29,1.53)+sin(.15*p));
+float2 f = fwidth(p);
+float2 q = 6.2831853*p;
+float wave = q.x + .64*sin(q.y);
+float course = q.y - .21*cos(wave);
+float2 keep = 1.-smoothstep(.18,.83,float2(f.x+.44*f.y,f.y+.18*f.x));
+float2 a = cos(float2(wave,course))*keep;
+float rib = .185*a.x + .245*a.y + .064*a.x*a.y;
+float2 slope = sin(float2(wave,course))*keep;
+slope.y += .38*slope.x*a.y;
+slope = mul(float2x2(c,s,-s,c),slope);
+float glint = max(0.,a.x*a.y)*(.56+.36*sin(.78*p.x+1.93*p.y))*min(keep.x,keep.y);
+return float4(rib, .245*slope, glint);
+"""
+
+# V2 uses a continuous warp with low-contrast cross yarns. Filter the
+# undistorted phase derivatives before the two directions can alias together.
+FINE_V2 = r"""
+float s,c;
+sincos(radians(Direction-90.),s,c);
+float2 p = mul(float2x2(c,-s,s,c),UV) * Count;
+float2 f = fwidth(p);
+float2 keep = 1.-smoothstep(.19,.54,float2(f.x+.14*f.y,f.y+.10*f.x));
+float2 q = 6.2831853*p;
+float warp = q.x + .26*sin(.93*p.y + .55*sin(.42*p.x)) + .13*sin(q.y)*keep.y;
+float weft = q.y + .22*cos(.81*p.x + .45*sin(.34*p.y));
+float2 ribs = cos(float2(warp,weft))*keep;
+float coverage = .114*ribs.x + .035*ribs.y;
+float2 slope = float2(.105,.042)*sin(float2(warp,weft))*keep;
+slope = mul(float2x2(c,s,-s,c),slope);
+float glint = max(0.,ribs.x)*(.32+.12*sin(.78*p.x+1.93*p.y))*(.75+.25*ribs.y);
+return float4(coverage, slope, glint);
+"""
+
+# The ratio of surface elements in object space cancels screen foreshortening,
+# camera distance and actor scale. UVs already follow the deformed surface.
+STRETCH = r"""
+float A = length(cross(ddx(RestPos),ddy(RestPos)));
+float B = length(cross(ddx(Pos),ddy(Pos)));
+float ratio = B / max(A,1.e-9);
+float valid = (A>1.e-8 && B>1.e-8 && ratio>.25 && ratio<4.) ? 1. : 0.;
+return lerp(1.,rsqrt(clamp(ratio,.65,1.85)),valid*saturate(Strength));
+"""
+
+
+def strain(m):
+    rest = m.node('VertexInterpolator')
+    m.connect(m.node('PreSkinnedPosition'), rest, 'Input')
+    return m.custom_expression('Knitted shell · local deformation', STRETCH, (
+        ('RestPos',rest), ('Pos',m.node('LocalPosition')),
+        ('Strength',m.scalar('HosieryStretch', .72))), u.CustomMaterialOutputType.CMOT_FLOAT1)
+
+
+def fine_knit(m, uv, *, recipe=1):
+    loops = sample(m, uv, interlock=True)
+    count = m.op('Divide', m.op('Multiply', m.constant(8.), m.scalar('DetailTiling', 135.)),
+                 m.op('Max', m.constant(.35), m.scalar('HosieryKnitScale', 1.17)))
+    tex = m.custom_expression('Nylon · fine jersey', FINE_V2 if recipe >= 2 else FINE, (
+        ('UV', uv), ('Count', count), ('Direction', m.scalar('FabricDirection', 90.)),
+    ), u.CustomMaterialOutputType.CMOT_FLOAT4)
+    contrast = m.scalar('HosieryKnitContrast', .88)
+    blend = m.scalar('HosieryPatternBlend', 1.)
+    def part(old, **mask):
+        component = m.node('ComponentMask', **mask)
+        m.connect(tex, component, 'Input')
+        if mask.get('g'):
+            component = m.op('AppendVector', component, m.constant(0.))
+        mix = m.node('LinearInterpolate')
+        m.connect(old, mix, 'A')
+        m.connect(m.op('Multiply', component, contrast), mix, 'B')
+        m.connect(blend, mix, 'Alpha')
+        return mix
+    return (part(loops[0], r=True, g=False, b=False, a=False),
+            part(loops[1], r=False, g=True, b=True, a=False),
+            part(loops[2], r=False, g=False, b=False, a=True))
+
+
+def describe(m):
+    from .realistic import NYLON_LABELS
+    from .character_pbr import PARAMETERS
+    for expr in u.ObjectIterator(u.MaterialExpressionScalarParameter):
+        if expr.get_outer() != m.material:
+            continue
+        key = str(expr.get_editor_property('parameter_name'))
+        if key in NYLON_LABELS:
+            low, high, _ = PARAMETERS[key]
+            for field, value in dict(group=u.Name('Hosiery'), desc=NYLON_LABELS[key],
+                                     slider_min=low, slider_max=high).items():
+                expr.set_editor_property(field, value)

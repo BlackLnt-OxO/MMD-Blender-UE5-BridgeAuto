@@ -13,16 +13,11 @@ from .core import Job, Settings, atomic_json, read_json, resource_root, stable_i
 from . import process
 from .mmd_avi import run_bake
 from .blender_validate import roundtrip_ready
+from .core import model_only_job, check_character_mode
 from .character_profiles import character_alpha_ready
 from .ue_project import ensure_render_defaults, ensure_builtin_plugins
 
-UE_CODE_MODULES=('character_material_preset.py','ue_character_material_preset.py','character_custom_materials.py','ue_custom_materials.py','ue_custom_material_edit.py','effective_inputs.py','pmx_binary.py','pmx_reader.py','pmx_model.py','export_quality.py','orchestration.py','ue_host.py','ue_reference.py','ue_materials.py','ue_appearance.py','ue_usd.py',
-                 'ue_frame_rate_upgrade.py',
-                 'fog_occlusion.py','ue_fog_occlusion.py','ue_fog_froxel.py','native_fog_candidate.py',
-                  'ue_foliage.py','ue_render_policy.py','material_graph.py','material_contract.py','ocio_cache.py','ue_shader_data.py','material_policy.py','material_plan.py','material_workflow.py','material_results.py','material_repair.py','ue_material_repair.py','material_surface.py','ue_material_surface.py','process.py','core.py','character_cel.py','ue_character_cel.py','character_profiles.py','face_sdf.py','ue_character_materials.py','character_pbr.py','ue_character_pbr.py','ue_character_pbr_edit.py',
-                  'ue_character_rain.py','ue_character_nylon.py',
-                  'character_texture_review.py','character_geometry.py','character_geometry_roles.py','blender_contour.py')
-
+from .bridge_protocol import INSTALL_MODULES, UE_CODE_MODULES, TERMINAL, RELEASED, publish, optional, receipt_for
 
 def app_home():
     root = os.environ.get("MMDBRIDGE_HOME")
@@ -68,7 +63,7 @@ def connection_folder(home, project):
             if (Path(saved["project"]).resolve() == project and
                     mailbox.is_relative_to((home / "connections").resolve())):
                 return mailbox
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     legacy = home / "connections" / stable_id(str(project).casefold())
     if legacy.exists():
@@ -171,10 +166,7 @@ def install_ue_bridge(project, home=None, unreal=None, character_settings=None):
     shutil.copytree(root/"plugins/unreal/MMDBridge",folder,dirs_exist_ok=True)
     module_folder = folder / "Content/Python/mmd_bridge"
     module_folder.mkdir(parents=True,exist_ok=True)
-    for name in ("character_material_preset.py","ue_character_material_preset.py","character_custom_materials.py","ue_custom_materials.py","ue_custom_material_edit.py","__init__.py","effective_inputs.py","pmx_binary.py","pmx_reader.py","pmx_model.py","orchestration.py","core.py","ue_host.py","ue_materials.py","material_policy.py","ue_usd.py","material_slots.py","process.py",
-                 "export_quality.py","ue_camera_cut_baker.py","ue_frame_rate_upgrade.py","ue_mmd2unreal.py","ue_appearance.py","scene_appearance.py","fog_occlusion.py","ue_fog_occlusion.py","ue_fog_froxel.py","native_fog_candidate.py","ue_reference.py","bake_cache.py","ue_foliage.py","ue_render_policy.py","ue_standalone_render.py","material_graph.py","material_contract.py","material_plan.py","material_workflow.py","material_results.py","material_repair.py","ue_material_repair.py","material_surface.py","ue_material_surface.py","ocio_cache.py","ue_shader_data.py","character_cel.py","ue_character_cel.py","character_profiles.py","face_sdf.py","ue_character_materials.py","character_pbr.py","ue_character_pbr.py","ue_character_pbr_edit.py",
-                 "ue_character_rain.py","ue_character_nylon.py",
-                 "character_texture_review.py","character_geometry.py","character_geometry_roles.py","blender_contour.py"):
+    for name in INSTALL_MODULES:
         shutil.copy2(root/"mmd_bridge"/name,module_folder/name)
     shutil.copytree(root/'profiles', folder/'Content/Python/profiles', dirs_exist_ok=True)
     shutil.copytree(root/'resources/character_materials/Character_PBR',
@@ -216,25 +208,47 @@ def install_ue_bridge(project, home=None, unreal=None, character_settings=None):
 def running_projects():
     if os.name != "nt":
         return []
-    command = "Get-CimInstance Win32_Process -Filter \"Name = 'UnrealEditor.exe' OR Name = 'UnrealEditor-Cmd.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    command = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'UnrealEditor.exe' OR Name = 'UnrealEditor-Cmd.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
     result = process.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",command],
         capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=12,creationflags=0x08000000)
     if result.returncode:
         raise OSError('无法读取 UE 工程进程，不能安全判断目标工程是否运行')
     try:
-        records = json.loads(result.stdout or "[]")
+        records = json.loads(result.stdout.strip().lstrip('\ufeff') or "[]")
         records = [records] if isinstance(records,dict) else records
         projects = []
         for record in records:
-            line = record.get("CommandLine") or ""
+            if not isinstance(record,dict) or not record.get("CommandLine") or not record.get("ProcessId"):
+                raise ValueError('无法核实编辑器启动参数')
+            line = record["CommandLine"]
             match = re.search(r'"([^\"]+\.uproject)"|([^\s\"]+\.uproject)',line,re.I)
             if match:
                 path = next(g for g in match.groups() if g)
-                if Path(path).is_file():
-                    projects.append({"path":str(Path(path).resolve()),"pid":record["ProcessId"]})
+                if not Path(path).is_absolute() or not Path(path).is_file():
+                    raise ValueError('无法核实编辑器工程路径')
+                projects.append({"path":str(Path(path).resolve()),"pid":record["ProcessId"]})
         return projects
     except (ValueError,TypeError):
-        return []
+        raise OSError("无法解析 UE 工程进程状态，请稍后重试")
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=256)
+def _digest(path, size, modified):
+    return file_hash(path)
+
+
+def cached_hash(path):
+    stat = path.stat()
+    return _digest(path, stat.st_size, stat.st_mtime_ns)
+
+
+def current_bridge(beat):
+    hashes = beat.get('code_hashes')
+    return isinstance(hashes,dict) and all(
+        hashes.get(name) == file_hash(resource_root()/'mmd_bridge'/name) for name in UE_CODE_MODULES)
 
 
 def bridge_status(project, home=None):
@@ -265,16 +279,19 @@ def bridge_status(project, home=None):
             )
             if same_project and time.time() - float(beat.get("time", 0)) < 8:
                 if any(not (resource_root() / 'mmd_bridge' / name).is_file() or
-                       file_hash(resource_root() / 'mmd_bridge' / name) != digest
+                       cached_hash(resource_root() / 'mmd_bridge' / name) != digest
                        for name, digest in ((n,beat.get('code_hashes',{}).get(n)) for n in UE_CODE_MODULES)):
                     return {'state':'needs_restart', 'label':'桥接已连接但运行旧代码；更新插件后重启 UE', 'color':'#ffd166'}
                 return {"state": "connected", "label": "已安装并连接", "color": "#71e39b"}
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {'state':'needs_restart','label':'桥接心跳无效，请重试连接','color':'#ffd166'}
     return {"state": "installed_offline", "label": "已安装但未重启或未启用", "color": "#ffd166"}
 
 
-class Controller:
+from .task_stop import StopControl
+
+
+class Controller(StopControl):
     def __init__(self,home=None):
         self.home = home or app_home()
         self.home.mkdir(parents=True,exist_ok=True)
@@ -297,6 +314,7 @@ class Controller:
         self.defer_ue = False
         self.shared_bake_end = 0
         self.camera_cut_pending_mode = None
+        self.camera_cut_mailbox = None
         self.camera_cut_requested = None
         self.bake_thread = None
         self.geometry_thread = None
@@ -306,9 +324,11 @@ class Controller:
         self.material_repair = None
         self.plugins_restart_required = False
         self.active_character_job = None
+        self.stop_started = None
+        self.ue_request_id = None
+        self.camera_stopping = False
 
     def load_scene_results(self, folder):
-        self.orchestrator = None
         if self.processes or self.reference_busy():
             raise ValueError('请等待当前任务结束或停止，再选择场景任务')
         job = Job(folder)
@@ -317,6 +337,8 @@ class Controller:
                   job.data['settings'].get('scene_format')=='usd_stage' and bool(job.data['settings'].get('scene')))
         if scene.get('route') != 'usd_stage' and not frozen:
             raise ValueError('请选择已导出或具有冻结断点的 USD 场景任务')
+        self.orchestrator = None
+        self.reset_session()
         self.job = job
         self.material_repair = job.data.get('material_repair')
         self.scene_started = self.ue_started = self.ue_requested = True
@@ -325,7 +347,7 @@ class Controller:
         return job
 
     def reference_busy(self):
-        if getattr(self, 'custom_edit_busy', False):
+        if self.stop_started is not None or self.camera_active() or getattr(self, 'custom_edit_busy', False):
             return True
         if self.orchestrator and self.orchestrator.child and (
                 not self.stopped or self.orchestrator.busy()):
@@ -337,12 +359,11 @@ class Controller:
         if not self.job:
             return False
         if self.reference_request_id and self.mailbox:
-            receipt = self.mailbox / 'render_response.json'
-            response = read_json(receipt) if receipt.exists() else {}
-            if response.get('id') != self.reference_request_id or response.get('state') not in ('needs_review', 'failed', 'stopped'):
+            response = receipt_for(self.mailbox,'render_',self.reference_request_id)
+            if response.get('id') != self.reference_request_id or response.get('state') not in RELEASED:
                 return True
         path = self.job.folder / 'status.json'
-        status = read_json(path) if path.exists() else {}
+        status = optional(path)
         return status.get('state') in ('reference_render', 'ue_render') or (
             status.get('state') == 'ue_wait_vram' and status.get('operation') == 'reference')
 
@@ -377,6 +398,7 @@ class Controller:
         if calibration:
             request['calibration']={'scope':'scene','basis':'native_gpu_csv','isolated_process':True}
             atomic_json(run/'request.json',request)
+        (run/'stop').unlink(missing_ok=True)
         env = dict(os.environ, MMDBRIDGE_STANDALONE_REQUEST=str(run / 'request.json'))
         log = (run / 'launcher.log').open('w', encoding='utf-8')
         try:
@@ -442,15 +464,22 @@ class Controller:
         session = self.standalone_render
         if not session or not session.get('active'):
             return
+        if self.stop_started is not None:
+            return
+        (session['run']/'stop').touch()
+        self.stop_started = time.monotonic()
+
+    def finish_background_stop(self):
+        session = self.standalone_render
         child = session['process']
-        if child.poll() is None:
-            process.terminate_pid(child.pid, expected_executable=Path(self.job.data['settings']['unreal']).with_name('UnrealEditor-Cmd.exe'))
-            child.wait(timeout=10)
-        session['active'] = False
         session['log'].close()
-        self.processes = [(mode, process) for mode, process in self.processes if process is not child]
-        atomic_json(session['run'] / 'result.json', dict(session['request'], complete=False,
-            state='stopped', message='用户停止后台渲染；已写出的文件保留', preset_modified=False))
+        self.processes = [(mode, proc) for mode, proc in self.processes if proc is not child]
+        result = dict(session['request'], complete=False, state='stopped',
+                      message='后台渲染已停止，已写出的文件保留', preset_modified=False)
+        atomic_json(session['run']/'result.json',result)
+        session.update(active=False,result=result)
+        self.stop_started = None
+        return result
 
     def render_reference(self, kind, pipeline=None, memory_profile=None):
         if kind not in ('blender', 'ue'):
@@ -500,13 +529,15 @@ class Controller:
             install_ue_bridge(cfg['project'], self.home, cfg.get('unreal'))
         self.mailbox = connection_folder(self.home, cfg['project'])
         self.mailbox.mkdir(parents=True, exist_ok=True)
-        (self.job.folder / 'stop').unlink(missing_ok=True)
-        self.stopped = False
-        self.ue_started = self.ue_requested = True
-        self.job.status('ue_render', '等待 UE 桥接，准备渲染源活动相机参考帧')
-        self.reference_request_id = uuid.uuid4().hex
-        atomic_json(self.mailbox / 'render_request.json', {'id': self.reference_request_id, 'job': str(self.job.folder),
-                    'pipeline': pipeline or cfg.get('scene_render_pipeline', 'path_tracing')})
+        identity = uuid.uuid4().hex
+        def prepare():
+            (self.job.folder / 'stop').unlink(missing_ok=True)
+            self.stopped = False
+            self.ue_started = self.ue_requested = True
+            self.job.status('ue_render', '等待 UE 桥接，准备渲染源活动相机参考帧')
+        publish(self.mailbox, 'render_', {'id': identity, 'job': str(self.job.folder), 'project': cfg['project'],
+                'pipeline': pipeline or cfg.get('scene_render_pipeline', 'path_tracing')}, prepare)
+        self.reference_request_id = identity
         if not running:
             process.popen([cfg['unreal'], cfg['project']], cwd=str(Path(cfg['unreal']).parent),
                           creationflags=0x08000000 if os.name == 'nt' else 0)
@@ -545,10 +576,11 @@ class Controller:
             raise ValueError('上一次材质切换仍在处理，请等待回执')
         identity = uuid.uuid4().hex
         source = str(job_folder) if job_folder is not None else str(self.job.folder) if self.job else ''
-        atomic_json(request_path, dict(payload, id=identity, job=source, action=action, ue_pid=beat['pid']))
+        publish(box, 'material_surface_', dict(payload, id=identity, job=source, action=action,
+                                              ue_pid=beat['pid'], project=str(project)))
         deadline = time.monotonic()+180
         while time.monotonic() < deadline:
-            result = read_json(receipt_path) if receipt_path.is_file() else {}
+            result = receipt_for(box,'material_surface_',identity)
             if result.get('id') == identity and result.get('state') in ('complete','failed'):
                 if result['state'] == 'failed': raise ValueError(result.get('error', '材质切换失败'))
                 return result['result']
@@ -643,12 +675,40 @@ class Controller:
             creationflags=0x08000000 if os.name=="nt" else 0)
         self.processes.append((mode,child))
 
+    def reset_session(self):
+        self.ue_request_id = self.reference_request_id = None
+        self.standalone_render = self.material_repair = self.mailbox = None
+        self.ue_vram_next_check = self.ue_process_next_check = 0.
+        self.ue_restart_attempts = 0
+        self.ue_restart_not_before = 0.
+        self.plugins_restart_required = False
+        for handle in self.log_handles:
+            handle.close()
+        self.log_handles.clear()
+
+    def require_available(self, resume_folder=None):
+        if self.reference_busy() or any(proc.poll() is None for _, proc in self.processes) or any(
+                t and t.is_alive() for t in (self.bake_thread, self.geometry_thread)):
+            raise ValueError('请先等待当前操作结束或完成停止')
+        if self.job and not self.stopped:
+            state = optional(self.job.folder/'status.json').get('state')
+            if (resume_folder and Path(resume_folder).resolve() == self.job.folder
+                    and state in ('scene_done','awaiting_project','ue_wait_restart','ue_wait_save',
+                                  'ue_paused_gpu_crash','ue_paused_resource_limit','ue_process_unknown')
+                    and not self._pending_ue()):
+                return
+            if state and state not in TERMINAL and state != 'exports_done':
+                raise ValueError('请先停止当前任务或等待操作完成')
+
     def start(self,settings):
+        self.require_available()
         from .orchestration import CompositeRun, create_parent, enabled
         if enabled(settings):
             if self.reference_busy() or any(child.poll() is None for _, child in self.processes):
                 raise ValueError('请等待当前任务结束或停止，再开始组合任务')
-            self.job = create_parent(settings)
+            job = create_parent(settings)
+            self.reset_session()
+            self.job = job
             if settings.project and Path(settings.project).is_file():
                 data = self.job.data
                 data['asset_id'] = reserve_ue_asset_id(self.job, settings)
@@ -659,7 +719,6 @@ class Controller:
             self.processes = []
             self.orchestrator = CompositeRun(self)
             return self.job
-        self.orchestrator = None
         return self._start_single(settings)
     def _start_single(self,settings):
         if self.reference_busy():
@@ -673,8 +732,13 @@ class Controller:
         transfer = task_transfer_folder(settings)
         settings = replace(settings, character_output_dir=str(transfer))
         root = transfer / "MMDBridge_Jobs"
-        self.job = Job.create(root,settings)
+        job = Job.create(root,settings)
+        self.reset_session()
+        self.orchestrator = None
+        self.job = job
         data = self.job.data
+        if settings.flow == 'camera':
+            data['camera_contract_version'] = 1
         data["geometry_input_identity_version"] = getattr(self, "geometry_input_identity_version", 1)
         if hasattr(self, 'custom_material_binding_version'):
             data['custom_material_binding_version'] = self.custom_material_binding_version
@@ -731,13 +795,21 @@ class Controller:
             if requires_preflight(self.job.data['settings']):
                 self._begin_geometry_review()
                 return self.job
-            self.bake_thread = threading.Thread(target=run_bake, args=(self.job,), daemon=True)
-            self.bake_thread.start()
+            self._start_character_export()
             return self.job
         self.launch_blender("character" if settings.model else "scene")
         if not settings.model:
             self.scene_started = True
         return self.job
+
+    def _start_character_export(self):
+        if model_only_job(self.job.data):
+            self.job.status('preparing', '仅导入 PMX 模型，正在启动 Blender')
+            self.launch_blender('character')
+            self.character_started = True
+        else:
+            self.bake_thread = threading.Thread(target=run_bake, args=(self.job,), daemon=True)
+            self.bake_thread.start()
 
     def _geometry_review_current(self):
         from .character_geometry_review import configuration_signature
@@ -919,6 +991,8 @@ class Controller:
                 data=self.job.data;data.pop('material_repair',None);atomic_json(self.job.path,data)
             return status
         if not active:
+            if status.get('state') in ('ue_process_unknown','ue_wait_restart','ue_wait_save'):
+                return status
             if self.ue_started and not self._heartbeat_fresh(self.job.data['settings']) and self._bridge_process_running(self.job.data['settings']) is False:
                 self.job.status('failed', '补修编辑器已退出；还原点保留，请恢复本批补修')
                 self.material_repair = None
@@ -929,12 +1003,14 @@ class Controller:
         return read_json(path)
 
     def resume(self,folder):
+        self.require_available(folder)
         if self.orchestrator and self.orchestrator.child and (
                 not self.stopped or self.orchestrator.busy()):
             raise ValueError('请先停止当前组合任务，并等待模块进程退出后再恢复')
         resumed_parent = Job(folder)
         if resumed_parent.data.get('orchestration_version'):
             from .orchestration import CompositeRun
+            self.reset_session()
             self.job = resumed_parent
             self.stopped = False
             self.scene_started = self.ue_started = self.ue_requested = False
@@ -942,7 +1018,6 @@ class Controller:
             self.processes = []
             self.orchestrator = CompositeRun(self, resume=True)
             return
-        self.orchestrator = None
         if self.bake_thread and self.bake_thread.is_alive():
             raise ValueError('上一任务的 MMD 停止处理尚未退出，请稍后恢复')
         resumed = Job(folder)
@@ -962,6 +1037,8 @@ class Controller:
                 check_geometry_checkpoint(saved_geometry, settings, manifest.get('character_geometry'), resumed.folder)
         if settings.get('scene') or (settings.get('model') and settings.get('character_backend') != 'mmd2unreal') or settings.get('flow') == 'camera':
             ensure_blender_job_stopped(folder)
+        self.reset_session()
+        self.orchestrator = None
         self.job = resumed
         if resumed.data.get('material_repair'):
             repair=resumed.data['material_repair']
@@ -1012,8 +1089,11 @@ class Controller:
                 self.bake_thread = threading.Thread(target=run_bake, args=(self.job,), daemon=True)
                 self.bake_thread.start()
             return
-        needed = {"model","animation"} | ({"camera"} if cfg["camera"] and not mode1 else set())
-        if cfg.get('flow') == 'camera' and not manifest.get('camera_samples'):
+        only = model_only_job(resumed.data)
+        if manifest:
+            check_character_mode(resumed.data, manifest)
+        needed = ({"model"} if only else {"model", "animation"}) | ({"camera"} if cfg["camera"] and not mode1 else set())
+        if cfg.get('flow') == 'camera' and not self.exports_ready():
             self.scene_started = True
             self.job.status('camera_export', '恢复独立镜头采样；等待 Blender 读取检查点')
             self.launch_blender('camera')
@@ -1022,9 +1102,10 @@ class Controller:
         character_ready = all(kind in files and Path(files[kind].get('path', '')).is_file() and
                               file_hash(files[kind]['path']) == files[kind].get('sha256') for kind in needed)
         if cfg['model'] and cfg.get('character_backend') != 'mmd2unreal' and (
-                not character_ready or (mode1 and (not roundtrip_ready(resumed.folder, manifest) or not character_alpha_ready(manifest)))):
+                not character_ready or ((mode1 or only) and not roundtrip_ready(resumed.folder, manifest))
+                or (mode1 and not character_alpha_ready(manifest))):
             self.scene_started = not bool(cfg['scene'])
-            if mode1 and not (resumed.folder/'effective.json').is_file():
+            if mode1 and not only and not (resumed.folder/'effective.json').is_file():
                 self.job.status('mmd_prepare', '恢复物理处理；等待读取已验证的检查点')
                 self.bake_thread = threading.Thread(target=run_bake, args=(self.job,), daemon=True)
                 self.bake_thread.start()
@@ -1047,12 +1128,22 @@ class Controller:
         self.job.status("scene_done" if self.scene_started else "character_done",message)
 
     def connect(self,project):
-        if self.orchestrator and not self.orchestrator.assembling:
-            return self.orchestrator.connect(project)
-        if not self.job:
-            raise ValueError("尚无任务")
+        if self.camera_active() or self.stop_started is not None:
+            raise ValueError('等待当前操作结束后再连接工程')
         if not project or Path(project).suffix.lower() != ".uproject" or not Path(project).is_file():
             raise ValueError("请先选择有效的 .uproject")
+        state = optional(self.job.folder/'status.json').get('state') if self.job else None
+        if not self.job or state in TERMINAL:
+            return bridge_status(project, self.home)
+        if self.job:
+            old = self.job.data['settings'].get('project')
+            if old and Path(old).resolve() != Path(project).resolve():
+                raise ValueError('任务目标工程已固定，请新建任务以更换工程')
+        if self.orchestrator and not self.orchestrator.assembling:
+            return self.orchestrator.connect(project)
+        if self._pending_ue() or state in ('ue_import', 'ue_materials', 'ue_sequence', 'ue_scene', 'ue_render',
+                                            'ue_wait_vram','ue_paused_gpu_crash','ue_paused_resource_limit'):
+            return bridge_status(project, self.home)
         changed_plugins = ensure_builtin_plugins(project)
         ensure_render_defaults(project)
         data = self.job.data
@@ -1062,6 +1153,11 @@ class Controller:
             self.plugins_restart_required = True
         self.mailbox = connection_folder(self.home, project)
         self.ue_requested = False
+        if state in ('ue_process_unknown','ue_wait_restart'):
+            self.ue_started = False
+            self.plugins_restart_required = False
+            self.job.status('material_repair_ready' if self.material_repair else 'scene_done', '重新核实 UE 工程状态')
+            return
         if self.exports_ready():
             checkpoint = self.job.folder/"ue_checkpoint.json"
             message = ("等待 UE 桥接插件就绪；连接后将自动从上次检查点续传" if checkpoint.exists()
@@ -1070,6 +1166,8 @@ class Controller:
 
     def start_camera_cut(self, project, *, frame_rate_upgrade=False, original_fps=30, target_fps=60):
         """创建独立CameraCutAuto会话，并排队固定流程的第一步 probe。"""
+        self.require_available()
+        self.camera_stopping = False
         project = Path(project).resolve()
         if project.suffix.lower() != ".uproject" or not project.is_file():
             raise ValueError("请选择有效的 .uproject")
@@ -1092,6 +1190,7 @@ class Controller:
         self.camera_cut_session = session
         self.camera_cut_project = project
         self.camera_cut_pending_mode = "probe"
+        self.camera_cut_mailbox = None
         self.camera_cut_requested = None
         tool_name = 'Frame Rate Upgrade' if frame_rate_upgrade else 'CameraCutAuto'
         Job(session).status("camera_cut_waiting_ue", f"{tool_name}：等待 UE 桥接插件就绪；请确认目标关卡序列已在 Sequencer 中打开")
@@ -1102,7 +1201,7 @@ class Controller:
             raise ValueError("尚未创建CameraCutAuto会话")
         if mode not in ("probe", "detect", "bake", "verify", "upgrade", "repair_rotation"):
             raise ValueError(f"未知CameraCutAuto模式：{mode}")
-        mailbox = connection_folder(self.home, self.camera_cut_project)
+        mailbox = self.camera_cut_mailbox or connection_folder(self.home, self.camera_cut_project)
         mailbox.mkdir(parents=True, exist_ok=True)
         request_id = uuid.uuid4().hex
         payload = {
@@ -1119,13 +1218,33 @@ class Controller:
                     detected = read_json(reports[-1])
                     payload['expected_sequence'] = detected.get('sequence')
                     payload['expected_display_rate'] = detected.get('display_rate')
-        atomic_json(mailbox / "camera_cut_request.json", payload)
+        if (self.camera_cut_session/'stop').exists():
+            raise ValueError('镜头会话已取消，请重新检测')
+        beat = optional(mailbox/'heartbeat.json')
+        if beat and not current_bridge(beat):
+            raise ValueError('需要更新桥接插件并重启 UE，旧版插件无法安全取消镜头操作')
+        tool_name = 'Frame Rate Upgrade' if session_options.get('frame_rate_upgrade') else 'CameraCutAuto'
+        def prepare():
+            Job(self.camera_cut_session).status("camera_cut_queued", f"{tool_name}：已提交 {mode} 模式，等待 UE 执行",
+                                                mode=mode)
+        publish(mailbox, 'camera_cut_', payload, prepare)
+        self.camera_cut_mailbox = mailbox
         self.camera_cut_requested = request_id
         self.camera_cut_pending_mode = None
-        tool_name = 'Frame Rate Upgrade' if session_options.get('frame_rate_upgrade') else 'CameraCutAuto'
-        Job(self.camera_cut_session).status("camera_cut_queued", f"{tool_name}：已提交 {mode} 模式，等待 UE 执行",
-                                            mode=mode)
         return request_id
+
+    def camera_active(self):
+        if self.camera_cut_session is None:
+            return False
+        if self.camera_stopping or self.camera_cut_pending_mode:
+            return True
+        status = optional(self.camera_cut_session / 'status.json')
+        if self.camera_cut_requested and self.camera_cut_mailbox:
+            reply = receipt_for(self.camera_cut_mailbox,'camera_cut_',self.camera_cut_requested)
+            if reply.get('state') not in RELEASED:
+                return True
+        return status.get('state') not in ('stopped','camera_cut_failed','camera_cut_existing') and (
+            status.get('state') != 'camera_cut_complete' or status.get('mode') in ('probe','detect','bake'))
 
     def poll_camera_cut(self):
         """读取独立镜头会话状态；UE 心跳出现后自动提交尚未发送的模式。"""
@@ -1134,6 +1253,22 @@ class Controller:
         session = self.camera_cut_session
         status_path = session / "status.json"
         status = read_json(status_path) if status_path.exists() else {}
+        if self.camera_stopping:
+            box = self.camera_cut_mailbox or connection_folder(self.home, self.camera_cut_project)
+            receipt = receipt_for(box,'camera_cut_',self.camera_cut_requested)
+            if receipt.get('id') != self.camera_cut_requested or receipt.get('state') not in RELEASED:
+                return dict(state='stopping', message='等待 UE 返回镜头操作停止结果…')
+            self.camera_stopping = False
+            self.camera_cut_requested = None
+            if status.get('state') not in RELEASED or (status.get('mode') in ('probe','detect','bake')
+                    and status.get('state') == 'camera_cut_complete'):
+                Job(session).status('stopped', '当前步骤已完成，取消后续镜头操作')
+                return read_json(status_path)
+            return status
+        if self.camera_cut_requested and status.get('state') in ('camera_cut_complete','camera_cut_failed','camera_cut_existing'):
+            receipt = receipt_for(self.camera_cut_mailbox,'camera_cut_',self.camera_cut_requested)
+            if receipt.get('id') != self.camera_cut_requested or receipt.get('state') not in RELEASED:
+                return dict(state='camera_cut_queued',message='等待匹配的镜头操作回执…')
         if self.camera_cut_pending_mode and self.camera_cut_requested is None:
             heartbeat = connection_folder(self.home, self.camera_cut_project) / "heartbeat.json"
             if heartbeat.exists():
@@ -1144,15 +1279,24 @@ class Controller:
                     if project_ok and time.time() - float(beat.get("time", 0)) < 8:
                         self.camera_cut_command(self.camera_cut_pending_mode)
                         status = read_json(status_path) if status_path.exists() else status
-                except (OSError, ValueError, TypeError):
-                    pass
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    return dict(state='camera_cut_waiting_ue',message=f'镜头请求等待重试。{exc}')
         return status
 
     def stop_camera_cut(self):
-        if self.camera_cut_session is not None:
-            Job(self.camera_cut_session).status("stopped", "CameraCutAuto已停止")
+        if not self.camera_active() or self.camera_stopping:
+            return
+        session = self.camera_cut_session
         self.camera_cut_pending_mode = None
+        if self.camera_cut_requested:
+            box = self.camera_cut_mailbox or connection_folder(self.home, self.camera_cut_project)
+            reply = receipt_for(box,'camera_cut_',self.camera_cut_requested)
+            if reply.get('id') != self.camera_cut_requested or reply.get('state') not in RELEASED:
+                (session/'stop').touch()
+                self.camera_stopping = True
+                return
         self.camera_cut_requested = None
+        Job(session).status('stopped', '已取消镜头会话')
 
     def poll_character_exports(self):
         """Convert each character, then hand one manifest to scene/UE."""
@@ -1239,12 +1383,22 @@ class Controller:
                     if not Path(entry.get('path', '')).is_file() or file_hash(entry['path']) != entry.get('sha256'):
                         return False
         if cfg.get('flow') == 'camera':
-            return bool(manifest.get('camera_samples'))
-        if cfg.get('character_backend') == 'mmdbridge_fbx' and cfg['model'] and not cfg.get('additional_characters'):
-            if not roundtrip_ready(self.job.folder, manifest) or not character_alpha_ready(manifest):
+            from .camera_contract import validate_export
+            try:
+                validate_export(self.job, manifest)
+            except (OSError, ValueError, KeyError, TypeError):
                 return False
+            return True
+        only = check_character_mode(self.job.data, manifest)
+        mode1 = cfg.get('character_backend') == 'mmdbridge_fbx' and cfg['model'] and not cfg.get('additional_characters')
+        if (mode1 or only) and not roundtrip_ready(self.job.folder, manifest):
+            return False
+        if mode1 and not character_alpha_ready(manifest):
+            return False
         camera_fbx = cfg['camera'] and cfg.get('character_backend') != 'mmdbridge_fbx'
-        needed = ({'model','animation'}|({'camera'} if camera_fbx else set())) if cfg['model'] else set()
+        needed = ({'model'} if only else {'model', 'animation'}) if cfg['model'] else set()
+        if cfg['model'] and camera_fbx:
+            needed.add('camera')
         if cfg.get('character_backend', 'fbx_legacy') == 'mmd2unreal':
             needed = set()
         if cfg.get('character_backend') == 'mmdbridge_fbx' and cfg['camera']:
@@ -1301,8 +1455,10 @@ class Controller:
                     str(Path(record["path"]).resolve()).casefold() == target
                     for record in running_projects()
                 )
-            except Exception:
-                already_open = False
+            except Exception as exc:
+                self.ue_started = self.ue_requested = True
+                self.job.status("ue_process_unknown", f"无法核实工程进程，已阻止重复启动。请重试连接。{exc}")
+                return
             plugin_code = Path(cfg["project"]).parent / "Plugins/MMDBridge/Content/Python/mmd_bridge"
             if already_open and stale:
                 self.ue_started = True
@@ -1368,22 +1524,17 @@ class Controller:
                     pass
         return self._same_project_running(cfg)
 
-    def _send_ue_request(self):
-        request = self.mailbox / "request.json"
-        response = self.mailbox / "response.json"
-        if request.exists():
-            pending = read_json(request)
-            receipt = read_json(response) if response.exists() else {}
-            terminal = {"complete", "needs_review", "failed", "stopped", "cancelled", "ue_wait_vram",
-                        "upstream_blocked", "ue_paused_gpu_crash", "ue_paused_resource_limit", "ue_wait_save"}
-            if (pending.get("job") == str(self.job.folder) and
-                    (pending.get("id") != receipt.get("id") or receipt.get("state") not in terminal)):
-                self.ue_requested = True
-                return
+    def _send_ue_request(self, prepare=None):
+        beat = optional(self.mailbox/'heartbeat.json')
+        if beat and not current_bridge(beat):
+            self.job.status('ue_wait_restart', '桥接版本不匹配，请更新插件并重启 UE')
+            self.ue_requested = True
+            return
         command={"id":uuid.uuid4().hex,"job":str(self.job.folder)}
         if self.material_repair:
             command.update(action='material_repair',batch=self.material_repair['batch'],repair_action=self.material_repair['action'])
-        atomic_json(request,command)
+        command['project'] = self.job.data['settings'].get('project', '')
+        self.ue_request_id = publish(self.mailbox, '', command,prepare)['id']
         self.ue_requested = True
 
     def _poll_vram_resume(self, status, cfg):
@@ -1403,11 +1554,10 @@ class Controller:
         if used_percent >= resume_percent:
             return
         if self._heartbeat_fresh(cfg):
-            self._send_ue_request()
-            self.job.status(
+            self._send_ue_request(lambda:self.job.status(
                 "awaiting_ue",
                 f"共享显存占用已降至 {used_percent:.1f}%（恢复阈值 {resume_percent}%），正在自动续传 UE 导入",
-            )
+            ))
         elif self._bridge_process_running(cfg) is False:
             self.ue_started = self.ue_requested = False
             self.launch_ue()
@@ -1441,65 +1591,9 @@ class Controller:
         self.ue_restart_not_before = now + 10
         self.job.status("ue_restarting",f"检测到 UE 导入进程退出；将在 10 秒后自动重启并从检查点恢复（{self.ue_restart_attempts}/3）")
 
-    def stop(self):
-        child = getattr(self, 'custom_texture_process', None)
-        if child is not None and child.poll() is None:
-            self.custom_edit_cancelled = True
-            process.terminate_pid(child.pid)
-            return
-        if self.orchestrator and not self.orchestrator.assembling:
-            return self.orchestrator.stop()
-        if self.standalone_render and self.standalone_render.get('active'):
-            self.stop_background()
-            return
-        self.stopped = True
-        if self.job:
-            status_path = self.job.folder / 'status.json'
-            status = read_json(status_path) if status_path.exists() else {}
-            (self.job.folder/"stop").touch()
-            self.job.status('stopping', '正在立即中断当前任务进程；已完成还原点保留')
-            for mode, child in self.processes:
-                if child.poll() is None:
-                    process.terminate_pid(child.pid)
-                    child.wait(timeout=10)
-            self.processes = []
-            folders = [self.job.folder]
-            for folder in self.job.data.get('character_jobs', []):
-                child_folder = Path(folder).resolve()
-                if not child_folder.is_relative_to(self.job.folder / 'characters'):
-                    raise ValueError('角色任务目录超出本任务')
-                (child_folder / 'stop').touch()
-                folders.append(child_folder)
-            for folder in folders:
-                for attempt_path in folder.glob('mmd_*/attempt.json'):
-                    attempt = read_json(attempt_path)
-                    if attempt.get('runtime_reusable'):
-                        lease_path = Path(attempt['runtime']).parent.parent / 'active.json'
-                        lease = read_json(lease_path) if lease_path.is_file() else {}
-                        if lease.get('job') != str(folder) or lease.get('pid') != attempt.get('mmd_pid'):
-                            continue
-                    if not attempt.get('validated') and attempt.get('mmd_pid') and process.pid_exists(attempt['mmd_pid']):
-                        process.terminate_pid(attempt['mmd_pid'], expected_executable=attempt['runtime'])
-            # Native UE import calls cannot yield to Python cancellation. Only
-            # terminate the project executing this job, never an idle editor.
-            if self.mailbox and self.ue_requested and status.get('state') in {
-                    'ue_prepare', 'ue_import', 'ue_materials', 'ue_scene', 'ue_sequence', 'ue_collision', 'ue_item_skipped', 'ue_warning', 'ue_material_repair'}:
-                request_path = self.mailbox / 'request.json'
-                request = read_json(request_path) if request_path.exists() else {}
-                if request.get('job') == str(self.job.folder):
-                    target = str(Path(self.job.data['settings']['project']).resolve()).casefold()
-                    for record in running_projects():
-                        if str(Path(record['path']).resolve()).casefold() == target:
-                            process.terminate_pid(record['pid'])
-            if self.mailbox:
-                request_path = self.mailbox / 'request.json'
-                if request_path.exists():
-                    request = read_json(request_path)
-                    if request.get('job') == str(self.job.folder):
-                        atomic_json(self.mailbox / 'response.json', {'id': request['id'], 'state': 'stopped'})
-            self.job.status("stopped", "当前任务已立即中断；已完成并落盘的还原点保留，恢复时重做当前未完成步骤。")
-
     def poll(self):
+        if self.stop_started is not None:
+            return self.poll_stopping()
         if self.orchestrator:
             return self.orchestrator.poll()
         return self._poll_single()
@@ -1524,8 +1618,10 @@ class Controller:
                 self._begin_geometry_review()
             elif not self.bake_thread or not self.bake_thread.is_alive():
                 self.job.status('geometry_review_accepted', '几何部件已确认，开始角色流程')
-                self.bake_thread = threading.Thread(target=run_bake, args=(self.job,), daemon=True)
-                self.bake_thread.start()
+                try:
+                    self._start_character_export()
+                except Exception as exc:
+                    self.job.status('failed', f'角色导出启动失败: {exc}')
             return read_json(path)
         if cfg.get('additional_characters') and state in ('mmd_bake_done', 'characters_export'):
             return self.poll_character_exports()
@@ -1536,8 +1632,14 @@ class Controller:
             except Exception as exc:
                 self.job.status("failed", f"Blender 启动失败: {exc}")
                 return read_json(path)
-        if (state == 'ue_render' or (state == 'ue_wait_vram' and status.get('operation') == 'reference')) and time.time() - float(status.get('updated', 0)) > 30:
-            if self._bridge_process_running(cfg) is False:
+        if state == 'ue_render' or (state == 'ue_wait_vram' and status.get('operation') == 'reference'):
+            reply = (receipt_for(self.mailbox,'render_',self.reference_request_id)
+                     if self.mailbox and self.reference_request_id else {})
+            if reply.get('state') == 'failed' and reply.get('interrupted'):
+                self.reference_request_id = None
+                self.job.status('failed',reply['error'])
+                return read_json(path)
+            if time.time() - float(status.get('updated', 0)) > 30 and self._bridge_process_running(cfg) is False:
                 self.reference_request_id = None
                 self.job.status('failed', 'UE 参考帧渲染进程已退出，请查看 UE 日志后重试')
                 return read_json(path)
@@ -1547,17 +1649,17 @@ class Controller:
         elif state == "ue_restarting" and not self.ue_started and time.time() >= self.ue_restart_not_before:
             self.launch_ue()
         export_busy=any(mode in ('character','scene','scene_import','camera') for mode,_ in self.processes)
+        if state == 'scene_done' and cfg.get('flow') == 'camera' and not export_busy and not self.exports_ready():
+            self.job.status('failed', '镜头采样文件缺失或校验失败，请恢复任务重新采样')
+            return read_json(path)
         if state == "character_done" and not self.scene_started and not export_busy:
             self.scene_started = True
             self.launch_blender("scene")
         elif state in ("character_done","scene_done") and not self.ue_started and not export_busy and self.exports_ready():
             self.launch_ue()
-        if self.mailbox and not self.ue_requested and not export_busy and self.exports_ready() and state not in ('scene_import_optimizing','failed','stopped','cancelled','upstream_blocked','complete','needs_review','ue_wait_restart','ue_paused_gpu_crash','ue_paused_resource_limit'):
-            heartbeat = self.mailbox/"heartbeat.json"
-            if heartbeat.exists():
-                beat = read_json(heartbeat)
-                if time.time()-beat["time"] < 5 and str(Path(beat["project"]).resolve()).casefold()==str(Path(cfg["project"]).resolve()).casefold():
-                    self._send_ue_request()
+        if self.mailbox and not self.ue_requested and not export_busy and state not in ('scene_import_optimizing','failed','stopped','cancelled','upstream_blocked','complete','needs_review','ue_wait_restart','ue_paused_gpu_crash','ue_paused_resource_limit'):
+            if self._heartbeat_fresh(cfg, max_age=5) and self.exports_ready():
+                self._send_ue_request()
         self._poll_ue_crash_recovery(status,cfg)
         active_processes = []
         scene_handoff_done=False
@@ -1592,5 +1694,11 @@ class Controller:
         if scene_handoff_done and not active_processes and read_json(path).get('state') in ('scene_export','scene_baking','scene_import_optimizing'):
             self.job.status('scene_done','已核验最终导出清单；子进程退出，继续导入')
             state='scene_done'
-        if self._poll_material_bake_retry(state,cfg):return read_json(path)
-        return read_json(path) if path.is_file() else status
+        latest = optional(path)
+        if latest.get('state') in TERMINAL and self._pending_ue():
+            # UE writes status first and publishes the response after saving.
+            # Keep polling until that exact request can be evaluated for a retry.
+            return dict(state='awaiting_receipt',message='等待 UE 确认本次请求已结束…')
+        if self._poll_material_bake_retry(latest.get('state'),cfg):
+            return read_json(path)
+        return latest

@@ -303,6 +303,10 @@ def prepare(worker):
     import bpy
     original = worker.data['settings'].get('model') or worker.cfg['model']
     digest = file_hash(original)
+    from . import realistic
+    from .pmx_geometry import read_geometry
+    mesh = (read_geometry(original, include_mesh=True, include_uv=True)
+            if realistic.needs_mesh(worker.cfg, digest) else None)
     files = texture_files(original)
     generated = worker.bundle/'CharacterPBR'
     generated.mkdir(parents=True, exist_ok=True)
@@ -316,7 +320,7 @@ def prepare(worker):
             prepare_alpha(worker, record)
             eye_stats=eye_surface_statistics(worker,record)
             if eye_stats:note['uv_color_statistics']=eye_stats
-            pbr = plan(record, worker.cfg, digest, files)
+            pbr = plan(record, worker.cfg, digest, files, mesh=mesh)
             if record.get('material_error'):
                 pbr['status'] = 'white'
                 pbr['issues'].append(record['material_error'])
@@ -326,6 +330,12 @@ def prepare(worker):
                 if scale:
                     tile_cm = {'skin': .6, 'face': .6, 'cloth': .35, 'satin': .5,
                                'hosiery': .8, 'leather': .5}[pbr['type']]
+                    if pbr['type'] == 'skin':
+                        from .character_pbr import W5_DRY
+                        version = pbr.get('surface_recipe_version', 1)
+                        if ((pbr.get('surface_preset') == 'real_skin' and version >= 2)
+                                or (pbr.get('surface_preset') == W5_DRY and version >= 4)):
+                            tile_cm = .32
                     generated_params = {'DetailTiling': max(1., min(300., scale['cm_per_uv']/tile_cm))}
                     if pbr['type'] in ('satin', 'hosiery'):
                         generated_params['FabricDirection'] = (-90-scale['uv_gravity_rotation']+180) % 360-180
@@ -362,7 +372,8 @@ def prepare(worker):
                     from .blender_character_materials import material_alpha_samples
                     values = material_alpha_samples(worker, record, image, values)
                     histogram = np.bincount(np.rint(values*255).astype(np.uint8), minlength=256).tolist()
-                    if pbr['alpha_mode'] == note['alpha_mode']:
+                    if (pbr['alpha_mode'] == note['alpha_mode'] and
+                            pbr.get('surface_preset') != realistic.NYLON):
                         pbr['alpha_mode'] = character_alpha_mode(histogram, pbr['params']['Opacity'])
                 finally:
                     bpy.data.images.remove(image)

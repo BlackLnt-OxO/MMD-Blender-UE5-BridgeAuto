@@ -133,10 +133,16 @@ def test_top_import_buttons_start_independent_flows(tmp_path, monkeypatch):
         window.controller.job = SimpleNamespace(folder=tmp_path, data={'settings': {'character_output_dir': str(tmp_path)}})
     monkeypatch.setattr(window.controller, 'start', start)
     window.scene_button.click()
+    while window.workers:
+        assert window.workers[0].wait(5000)
+        app.processEvents()
     assert captured[-1].flow == 'scene'
     assert captured[-1].scene == str(scene) and not captured[-1].camera
     window.lock(False)
     window.camera_button.click()
+    while window.workers:
+        assert window.workers[0].wait(5000)
+        app.processEvents()
     assert captured[-1].flow == 'camera'
     assert captured[-1].camera == str(camera) and not captured[-1].scene
     window.controller.job = None
@@ -151,7 +157,8 @@ def test_desktop_settings_and_lock(tmp_path,monkeypatch):
     window.show_software([{'kind':'blender','path':'b.exe','version':'4.3.2','source':'test','compatibility':'test'},
                           {'kind':'unreal','path':'u.exe','version':'5.7.4','source':'test','compatibility':'test'}])
     assert [window.tabs.tabText(index) for index in range(window.tabs.count())] == [
-        '素材与软件', '参数', '角色设置', '场景还原', 'Frame Rate Upgrade', 'PhysicsBakeFix', 'MMM 物理烘焙（已弃用）', '任务与日志']
+        '素材与导入', '软件与环境', '导出参数', '场景还原', '角色设置', '渲染与对照',
+        '镜头升帧', '物理骨修复', '兼容工具', '任务与日志']
     window._set_camera_cut_frame_list([700, 1260], update_detect=True)
     assert window._camera_cut_frames_from_list() == [700, 1260]
     window.camera_cut_frame_edit.setText('900')
@@ -245,7 +252,7 @@ def test_physics_bake_tab_is_standalone_tool(tmp_path,monkeypatch):
     monkeypatch.setattr(Window,'scan',lambda self:None)
     app=W.QApplication.instance() or W.QApplication([])
     window=Window()
-    assert window.tabs.tabText(window.physics_bake_tab_index)=='PhysicsBakeFix'
+    assert window.tabs.tabText(window.physics_bake_tab_index)=='物理骨修复'
     # On the standalone page the main start button is disabled, like CameraCutAuto.
     window.tabs.setCurrentIndex(window.physics_bake_tab_index)
     assert not window.start_button.isEnabled()
@@ -383,7 +390,7 @@ def test_mmm_tab_is_standalone_tool(tmp_path, monkeypatch):
     """The MMM page must not join the main automation flow."""
     window = _mmm_window(tmp_path, monkeypatch)
     try:
-        assert window.tabs.tabText(window.mmm_tab_index) == 'MMM 物理烘焙（已弃用）'
+        assert window.tabs.tabText(window.mmm_tab_index) == '兼容工具'
         window.tabs.setCurrentIndex(window.mmm_tab_index)
         assert not window.start_button.isEnabled()
         window.tabs.setCurrentIndex(0)

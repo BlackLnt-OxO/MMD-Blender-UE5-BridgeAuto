@@ -2,7 +2,7 @@ import ast,contextlib,os,sys,traceback
 from pathlib import Path
 from types import SimpleNamespace as N
 import pytest
-from mmd_bridge.core import Job,atomic_json,read_json
+from mmd_bridge.core import Job,atomic_json,read_json,check_stop,Cancelled
 
 
 @pytest.mark.parametrize('mode',['probe','detect','bake','verify','upgrade'])
@@ -19,7 +19,7 @@ name='probe.json' if cfg['MODE']=='probe' else cfg['MODE']+'_native.json'
 """,encoding='utf-8')
     world=N(get_path_name=lambda:'/Game/CurrentSession/Map.Map')
     native=N(UnrealEditorSubsystem=object(),get_editor_subsystem=lambda _:N(get_editor_world=lambda:world))
-    scope=dict(__file__=str(tmp_path/'ue_host.py'),Path=Path,Job=Job,atomic_json=atomic_json,
+    scope=dict(__file__=str(tmp_path/'ue_host.py'),Path=Path,Job=Job,atomic_json=atomic_json,check_stop=check_stop,Cancelled=Cancelled,
                read_json=read_json,os=os,sys=sys,contextlib=contextlib,traceback=traceback,u=native)
     exec(compile(ast.Module(body=nodes,type_ignores=[]),str(source),'exec'),scope)
     session=tmp_path/'session'

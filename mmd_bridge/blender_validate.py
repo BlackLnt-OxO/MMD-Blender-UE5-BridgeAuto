@@ -26,6 +26,16 @@ def roundtrip_ready(folder, manifest):
                 and proof.get('file_hashes') and proof.get('quality_issues')):
             return False
         hashes = proof.get('file_hashes')
+        if manifest.get('model_only_version') or proof.get('model_only_version'):
+            if (manifest.get('model_only_version') != 1 or proof.get('model_only_version') != 1
+                    or proof.get('job_id') != manifest['job_id'] or proof.get('asset_id') != manifest['asset_id']
+                    or not hashes or 'animation' in hashes or not proof.get('bones') or not proof.get('meshes')
+                    or not isinstance(proof.get('success'), bool)):
+                return False
+            from .core import file_hash
+            model = Path(manifest['files']['model']['path'])
+            if not model.is_file() or file_hash(model) != hashes['model']:
+                return False
         return bool(proof) and (hashes is None or hashes == {
             kind: entry['sha256'] for kind, entry in manifest.get('files', {}).items()})
     except (OSError, ValueError, KeyError, TypeError):

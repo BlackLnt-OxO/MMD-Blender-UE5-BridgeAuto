@@ -36,8 +36,8 @@ def test_sidebar_and_programmatic_navigation_stay_in_sync(gui):
     assert window.tabs.tabBar().isHidden()
     items = [window.navigation.item(i) for i in range(window.navigation.count())]
     assert [item.text() for item in items] == [
-        '工作区', '素材与软件', '参数', '角色设置', '场景还原', '任务与日志',
-        '专用工具', 'Frame Rate Upgrade', 'PhysicsBakeFix', 'MMM 物理烘焙（已弃用）']
+        '工作区', '素材与导入', '角色设置', '场景还原', '导出参数', '渲染与对照', '任务与日志',
+        '专用工具', '镜头升帧', '物理骨修复', '兼容工具', '系统', '软件与环境']
     for row,item in enumerate(items):
         if item.data(C.Qt.UserRole) is None:
             assert not item.flags() & C.Qt.ItemIsSelectable
@@ -158,15 +158,15 @@ def test_sidebar_and_header_form_a_continuous_shell(gui, size):
     assert window.full_button.mapTo(root, C.QPoint()).x() >= operation_top.x()
     assert actions.parentWidget() is operation
     pixels = root.grab().toImage()
-    assert pixels.pixelColor(header.width()-20, 10).name() == '#28292d'
-    assert pixels.pixelColor(2, root.height()-2).name() == '#28292d'
-    assert pixels.pixelColor(operation_top.x()+2, operation_top.y()+2).name() == '#28292d'
-    assert pixels.pixelColor(operation_top.x()+24, operation_top.y()+4).name() == '#202124'
+    assert pixels.pixelColor(header.width()-20, 10).name() == '#1d2027'
+    assert pixels.pixelColor(2, root.height()-2).name() == '#1d2027'
+    assert pixels.pixelColor(operation_top.x()+2, operation_top.y()+2).name() == '#1d2027'
+    assert pixels.pixelColor(operation_top.x()+24, operation_top.y()+4).name() == '#17191e'
 
 
 def test_numeric_stepper_keeps_its_mouse_controls(gui):
     window, app = gui
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.parameters_tab_index)
     app.processEvents()
     field = window.inputs['fps']
     option = W.QStyleOptionSpinBox()
@@ -178,7 +178,7 @@ def test_numeric_stepper_keeps_its_mouse_controls(gui):
 
 def test_collapsed_settings_preserve_values_and_task_lock(gui):
     window, app = gui
-    parameter_page = window.tabs.widget(1)
+    parameter_page = window.tabs.widget(window.parameters_tab_index)
     character_page = window.tabs.widget(window.character_settings_tab_index)
     scene_page = window.tabs.widget(window.scene_appearance_tab_index)
     sections = window.findChildren(W.QToolButton, 'sectionToggle')
@@ -186,7 +186,7 @@ def test_collapsed_settings_preserve_values_and_task_lock(gui):
         '时间、缩放与镜头', '材质转换与适配', '场景导入与碰撞', '角色动作与缩放', '角色通路与兼容',
         '渲染与显存', '光照与色彩', '雾与植被'}
     assert all(not button.isChecked() for button in sections)
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.parameters_tab_index)
     app.processEvents()
     for key in ('fps', 'start', 'end', 'width', 'height', 'scene_frame', 'export_validation_policy'):
         assert window.inputs[key].isVisibleTo(parameter_page)
@@ -199,7 +199,7 @@ def test_collapsed_settings_preserve_values_and_task_lock(gui):
                 'character_skin_scattering', 'character_soft_shadows', 'character_geometry_mode'):
         assert character_page.isAncestorOf(window.inputs[key])
         assert not parameter_page.isAncestorOf(window.inputs[key])
-        assert window.inputs[key].isVisibleTo(character_page)
+        assert window.inputs[key].isVisibleTo(character_page) == (key not in ('character_master_material','eye_master_material'))
     for key in ('motion_offset', 'lipsync_offset', 'scale', 'character_backend', 'character_material_profiles_dir'):
         assert character_page.isAncestorOf(window.inputs[key])
         assert not window.inputs[key].isVisibleTo(character_page)
@@ -214,7 +214,7 @@ def test_collapsed_settings_preserve_values_and_task_lock(gui):
         button.click()
         assert button.arrowType() == C.Qt.DownArrow
     window.tabs.setCurrentIndex(window.scene_appearance_tab_index)
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.parameters_tab_index)
     assert all(button.isChecked() for button in sections)
     window.lock(True)
     transform_section = next(button for button in sections if button.text() == '时间、缩放与镜头')
@@ -276,8 +276,10 @@ def test_paths_use_full_width_without_horizontal_page_scrolling(gui, size):
     for field in fields:
         container = field.parentWidget()
         assert container.layout().itemAt(0).widget().y() < field.y()
-        assert container.width() >= window.tabs.currentWidget().viewport().width() - 45
-        assert field.width() > 400
+        half_width = field in (window.inputs['camera'],window.inputs['scene']) and size[0]>=1100
+        factor = 0.5 if half_width else 1
+        assert container.width() >= window.tabs.currentWidget().viewport().width() * factor - 105
+        assert field.width() > (300 if half_width else 400)
     assert window.inputs['model'].text() == long_path
     assert window.inputs['model'].maxLength() > len(long_path)
 
@@ -290,7 +292,7 @@ def test_motion_is_interruptible_and_lock_clears_button_feedback(gui):
                 animation.setCurrentTime(animation.duration())
 
     window.motion.enabled = True
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.parameters_tab_index)
     page = window.tabs.currentWidget()
     content = window.inputs['camera_x'].parentWidget()
     clip = content.parentWidget()
@@ -324,14 +326,14 @@ def test_motion_is_interruptible_and_lock_clears_button_feedback(gui):
     assert effect.opacity() == 1
     assert not window.motion.animations
     window.motion.enabled = False
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.parameters_tab_index)
     toggle.click()
     assert clip.isVisibleTo(page) and not window.motion.animations
 
 
 def test_hidden_master_instance_option_keeps_saved_value(gui):
     window, app = gui
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.scene_appearance_tab_index)
     toggle = next(button for button in window.findChildren(W.QToolButton, 'sectionToggle')
                   if button.text() == '材质转换与适配')
     toggle.click()
@@ -352,7 +354,7 @@ def test_character_profile_is_a_common_choice_and_scene_master_stays_hidden(gui)
     T.QTest.keyClicks(profile, 'SSS')
     assert profile.currentText() == 'ZZZ_Render_PMX'
     assert window.settings().character_material_profile == 'ZZZ_Render_PMX'
-    window.tabs.setCurrentIndex(window.parameters_tab_index)
+    window.tabs.setCurrentIndex(window.scene_appearance_tab_index)
     page = window.tabs.currentWidget()
     toggle = next(button for button in page.findChildren(W.QToolButton, 'sectionToggle')
                   if button.text() == '材质转换与适配')
@@ -384,19 +386,25 @@ def test_character_pbr_is_default_and_second_preserving_zzz_template_paths(gui):
     assert combo.currentData() == 'character_pbr'
 
 
-def test_material_profile_appears_after_both_master_paths(gui):
+def test_material_profile_precedes_visible_custom_paths(gui):
     window, app = gui
     window.tabs.setCurrentIndex(window.character_settings_tab_index)
     app.processEvents()
     page = window.tabs.currentWidget().widget()
+    profile = window.inputs['character_material_profile']
+    profile.setCurrentIndex(profile.findData('generic'))
+    app.processEvents()
     tops = [window.inputs[key].mapTo(page, C.QPoint()).y() for key in (
-        'character_master_material', 'eye_master_material', 'character_material_profile')]
+        'character_material_profile', 'character_master_material', 'eye_master_material')]
     assert tops == sorted(tops) and len(set(tops)) == 3
 
 
 def test_scrollbar_brightens_on_scroll_hover_and_drag_then_returns_dim(gui):
     window, app = gui
     window.motion.enabled = True
+    window.resize(1024,768)
+    window.tabs.setCurrentIndex(window.environment_tab_index)
+    app.processEvents()
     page = window.tabs.currentWidget()
     bar = page.verticalScrollBar()
     effect = bar.graphicsEffect()
@@ -471,7 +479,7 @@ def test_hover_tip_has_transparent_corners_and_interruptible_fades(gui):
 
 def test_combo_popup_has_styled_rows_and_keyboard_selection(gui):
     window, app = gui
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(window.scene_appearance_tab_index)
     toggle = next(button for button in window.findChildren(W.QToolButton, 'sectionToggle')
                   if button.text() == '材质转换与适配')
     toggle.click()
@@ -529,7 +537,7 @@ def test_expanding_near_page_bottom_scrolls_new_fields_into_view(gui, animated, 
     window, app = gui
     window.resize(1024, 768)
     window.tabs.setCurrentIndex(window.character_settings_tab_index if title == '角色通路与兼容'
-                                else window.parameters_tab_index)
+                                else window.scene_appearance_tab_index)
     page = window.tabs.currentWidget()
     sections = page.findChildren(W.QToolButton, 'sectionToggle')
     toggle = next(button for button in sections if button.text() == title)
@@ -551,10 +559,14 @@ def test_expanding_near_page_bottom_scrolls_new_fields_into_view(gui, animated, 
         T.QTest.qWait(16)
         positions.append(bar.value())
     assert positions == sorted(positions)
-    assert bar.value() > before
-    if animated:
-        assert len(set(positions)) >= 3
     group = toggle.parentWidget()
+    # A shorter section can now fit completely above the fold.
+    if group.mapTo(page.widget(), C.QPoint()).y() + group.height() > before + page.viewport().height():
+        assert bar.value() > before
+        if animated:
+            assert len(set(positions)) >= 3
+    else:
+        assert bar.value() == before
     top = group.mapTo(page.viewport(), C.QPoint()).y()
     if group.height() <= page.viewport().height() - 24:
         assert top >= 0
@@ -613,6 +625,6 @@ def test_native_frame_colors_keep_system_window_controls(gui, monkeypatch, resul
     monkeypatch.setattr(W.QApplication, 'platformName', lambda: 'windows')
     flags = window.windowFlags()
     WindowFrames().eventFilter(window, C.QEvent(C.QEvent.Show))
-    assert colors == [(20, 1), (34, 0x4b4442), (35, 0x2d2928), (36, 0xf0eeee)]
+    assert colors == [(20, 1), (34, 0x4D3E36), (35, 0x27201D), (36, 0xF7F1ED)]
     assert window.property('nativeThemeApplied') is (result == 0)
     assert window.windowFlags() == flags

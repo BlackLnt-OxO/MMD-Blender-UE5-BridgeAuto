@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from PySide6 import QtCore as C, QtGui as G, QtWidgets as W
 from . import __version__
-from .core import DEFAULT_SKIN_TONE, Settings, read_json, atomic_json, file_hash, desktop_folder, resource_root
+from .core import DEFAULT_SKIN_TONE, Settings, read_json, atomic_json, desktop_folder, resource_root
 from .controller import Controller, app_home, bridge_status, install_ue_bridge, running_projects
 from .controller import MissingUpstreamPlugins, install_upstream_plugins
 from .discovery import discover, discover_mmdbridge
@@ -16,19 +16,30 @@ from .pmx_physics_displayframe import repair as physics_bake_repair
 from . import mmm_runtime as mmm_rt
 from .gui_motion import MotionEffects, SectionClip
 from .gui_theme import WindowFrames
+from .desktop_theme import icon, panel
+from . import desktop_flow
+from .bridge_protocol import TERMINAL
+import time
+import copy
 from .motion_files_dialog import MotionFilesDialog, MotionFilesField
 
 
+FOG_LABELS = {
+    'legacy':'源高度雾／异质体积', 'detail':'细遮挡候选', 'vsm_finer':'实验性 VSM 精细缓存',
+    'vsm_nocache':'实验性 VSM 无缓存', 'native_balanced':'原生体积雾',
+    'native_quality':'原生雾高精度', 'native_detail':'原生雾细节档',
+}
+
+
 class Worker(C.QThread):
-    result = C.Signal(object)
     def __init__(self,fn):
         super().__init__()
         self.fn = fn
     def run(self):
         try:
-            self.result.emit(self.fn())
+            self.value = self.fn()
         except Exception as exc:
-            self.result.emit(exc)
+            self.value = exc
 
 
 class LogHighlighter(G.QSyntaxHighlighter):
@@ -86,12 +97,30 @@ class Window(W.QMainWindow):
         super().__init__()
         self.setWindowTitle("MMDBridgeForUE · Blender → Unreal")
         self.setWindowIcon(G.QIcon(str(resource_root()/'assets/app-icon.png')))
-        self.resize(1240,900)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1320,screen.width()-24), min(900,screen.height()-48))
         self.controller = Controller()
         self.workers = []
-        self.manual_paths = read_json(self.controller.home/'software.json') if (self.controller.home/'software.json').exists() else []
+        self.overview_pending = False
+        self.overview_key = None
+        self.overview = ({},False,False)
+        self.pending_visuals = set()
+        self.startup_errors = []
+        self.manual_paths = []
+        self.unsaved_software = False
+        self.bad_path_memory = False
+        software_file = self.controller.home/'software.json'
+        try:
+            paths = read_json(software_file) if software_file.exists() else []
+            if not isinstance(paths,list) or not all(isinstance(path,str) for path in paths):
+                raise ValueError('软件路径列表格式错误')
+            self.manual_paths = paths
+        except (OSError, ValueError) as exc:
+            self.unsaved_software = True
+            self.startup_errors.append(f'{software_file} 读取失败，原文件保留。{exc}')
         self.inputs = {}
         self.character_skin_color_version = Settings().character_skin_color_version
+        self.saved_realistic = {}
         self.character_pbr_options = {}
         self.character_material_overrides = {}
         self.character_custom_materials = {}
@@ -106,7 +135,11 @@ class Window(W.QMainWindow):
         self.dialog_paths_file = self.controller.home / 'dialog_paths.json'
         try:
             saved = read_json(self.dialog_paths_file) if self.dialog_paths_file.exists() else {}
+            desktop_flow.validate_fields(saved)
             if isinstance(saved, dict):
+                from . import realistic
+                realistic.validate(saved.get('character_realistic',{}))
+                self.saved_realistic = saved.get('character_realistic',{})
                 self.character_pbr_options = saved.get('character_pbr_options', {})
                 self.character_material_overrides = saved.get('character_material_overrides', {})
                 self.character_custom_materials = saved.get('character_custom_materials', {})
@@ -120,12 +153,15 @@ class Window(W.QMainWindow):
                                  if isinstance(value, str)} if isinstance(locations, dict) else {}
             self.path_values = {key: value for key, value in values.items()
                                 if isinstance(value, str)} if isinstance(values, dict) else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            self.bad_path_memory = True
+            self.startup_errors.append(f'{self.dialog_paths_file} 读取失败，未覆盖原文件。{exc}')
             self.dialog_paths = {}
             self.path_values = {}
         self.software = []
         self.last_state = None
         self.job_event_offset = 0
+        self.next_discovery = 0.
         self.last_camera_cut_state = None
         self.camera_cut_log_offsets = {}
         self.camera_cut_stage = None
@@ -145,9 +181,22 @@ class Window(W.QMainWindow):
         header.setFixedHeight(56)
         header_layout = W.QHBoxLayout(header)
         header_layout.setContentsMargins(20,0,20,0)
+        logo = W.QLabel()
+        logo.setPixmap(icon('cube').pixmap(28,28))
+        header_layout.addWidget(logo)
         heading = W.QLabel("MMDBridgeForUE")
         heading.setObjectName('appBrand')
         header_layout.addWidget(heading)
+        header_layout.addStretch()
+        self.project_nav = self.button(header_layout,'选择 UE 工程',self.choose_project)
+        self.project_nav.setObjectName('projectNav')
+        self.project_nav.setIcon(icon('folder'))
+        self.project_nav.setMaximumWidth(274)
+        self.header_status = W.QLabel()
+        self.header_status.setMaximumWidth(240)
+        header_layout.addWidget(self.header_status)
+        environment = self.button(header_layout, '设置', lambda: self.tabs.setCurrentIndex(self.environment_tab_index))
+        environment.setIcon(icon('settings'))
         layout.addWidget(header)
         workflows = W.QHBoxLayout()
         self.full_button = self.button(workflows, "走全流程", lambda: self.start("auto"))
@@ -156,6 +205,8 @@ class Window(W.QMainWindow):
         self.camera_button = self.button(workflows, "导入镜头", lambda: self.start("camera"))
         for button in (self.full_button, self.start_button, self.scene_button, self.camera_button):
             button.setObjectName("workflow")
+        self.full_button.setProperty('emphasis', True)
+        self.full_button.setIcon(icon('play'))
         self.tabs = W.QTabWidget()
         self.tabs.tabBar().hide()
         self.tabs.setDocumentMode(True)
@@ -178,8 +229,12 @@ class Window(W.QMainWindow):
         workspace.addWidget(self.navigation)
         workspace.addWidget(operation_area,1)
         layout.addLayout(workspace,1)
-        files, form = self.page("素材与软件")
+        files, home = self.page("素材与导入")
         self.files_tab_index = self.tabs.indexOf(files)
+        env, form = self.page('软件与环境')
+        self.environment_tab_index = self.tabs.indexOf(env)
+        self.environment_form = form
+        self.file_form = home
         for kind,label in (("blender","Blender"),("unreal","Unreal Engine")):
             combo = W.QComboBox()
             combo.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -190,25 +245,26 @@ class Window(W.QMainWindow):
         self.button(tools,"重新检测",self.scan)
         self.button(tools,"添加软件路径",self.add_executable)
         form.addRow(tools)
-        character_mode = W.QHBoxLayout()
-        character_mode.addWidget(W.QLabel('角色配置'))
-        character_mode.addStretch()
+        environment_form = form
+        actor_panel, form, character_mode = panel('person', '角色素材')
+        home.addRow(actor_panel)
         self.multi_character_button = W.QPushButton('多角色')
         character_mode.addWidget(self.multi_character_button)
         self.multi_character_button.setCheckable(True)
         self.multi_character_button.toggled.connect(self.toggle_character_mode)
-        form.addRow(character_mode)
         self.single_character_panel = W.QWidget()
+        self.single_character_panel.setProperty('panelBody',True)
         single_form = W.QFormLayout(self.single_character_panel)
+        single_form.setSpacing(10)
         single_form.setContentsMargins(0, 0, 0, 0)
-        for key,label,pattern in (("model","PMX 模型","PMX (*.pmx)"),("motion","动作 VMD","VMD (*.vmd)"),
+        for key,label,pattern in (("model","PMX 模型","PMX (*.pmx)"),("motion","动作 VMD（可选）","VMD (*.vmd)"),
                                  ("lipsync","补充动作 VMD（可选，可多选）","VMD (*.vmd)")):
             self.file_field(single_form,key,label,pattern)
         form.addRow(self.single_character_panel)
         self.multi_character_panel = W.QWidget()
         character_layout = W.QVBoxLayout(self.multi_character_panel)
         character_layout.setContentsMargins(0, 0, 0, 0)
-        character_layout.addWidget(W.QLabel('每行一个角色；补充动作可多选、排序，同名轨道以后面的文件为准。'))
+        character_layout.addWidget(W.QLabel('每行一个角色，动作留空时仅导入模型。补充动作可多选、排序，同名轨道以后面的文件为准。'))
         self.character_table = W.QTableWidget(0, 3)
         self.character_table.setObjectName('characterFiles')
         self.character_table.setStyleSheet('''
@@ -228,7 +284,7 @@ class Window(W.QMainWindow):
             QWidget#characterCell[selected="true"] QLineEdit { background:#303c4c; border-color:#8295ac; }
             QWidget#characterCell[selected="true"] QPushButton { background:#46556a; border-color:#8295ac; }
         ''')
-        self.character_table.setHorizontalHeaderLabels(['角色模型 PMX', '动作 VMD', '补充动作 VMD（可多选）'])
+        self.character_table.setHorizontalHeaderLabels(['角色模型 PMX', '动作 VMD（可选）', '补充动作 VMD（可多选）'])
         header = self.character_table.horizontalHeader()
         header.setFixedHeight(38)
         header.setHighlightSections(False)
@@ -256,10 +312,16 @@ class Window(W.QMainWindow):
         with C.QSignalBlocker(self.multi_character_button):
             self.multi_character_button.setChecked(self.saved_multi_character)
         self.toggle_character_mode(self.saved_multi_character)
-        for key,label,pattern in (("camera","镜头 VMD（可选）","VMD (*.vmd)"),
-            ("scene","场景（可选）","Blender (*.blend)"),
-            ("project","UE 项目（可稍后选择）","Unreal (*.uproject)")):
-            self.file_field(form,key,label,pattern)
+        self.pair = W.QBoxLayout(W.QBoxLayout.LeftToRight)
+        self.pair.setSpacing(14)
+        for key,title,name,label,pattern in (("scene","场景素材","scene","Blender 场景","Blender (*.blend)"),
+                                             ("camera","镜头素材","camera","镜头 VMD","VMD (*.vmd)")):
+            card, fields, head = panel(name, title)
+            self.file_field(fields,key,label,pattern)
+            self.pair.addWidget(card,1)
+        home.addRow(self.pair)
+        form = environment_form
+        self.file_field(form,"project","UE 项目（可稍后选择）","Unreal (*.uproject)")
         self.working_blend_row = self.file_field(form, 'working_blend', '旧 FBX：角色工作文件（可选）', 'Blender (*.blend)')
         self.inputs['working_blend'].setToolTip('仅旧 Blender / FBX 通路使用：从已有角色 .blend 开始处理；不是临时中转目录。默认 MMDBridge 通路忽略此项。')
         for key, label in (("mmdbridge_path", "MMDBridge 安装目录"),
@@ -291,12 +353,23 @@ class Window(W.QMainWindow):
         label = W.QLabel("中转目录保存任务、断点和导出文件；留空时自动创建桌面 Middle_任务名_01、02 等目录，源文件保持不变。")
         label.setWordWrap(True)
         form.addRow(label)
-        presets = W.QHBoxLayout()
-        self.button(presets,"保存配置",self.save_preset)
-        self.button(presets,"载入配置",self.load_preset)
-        self.button(presets,"素材预检",self.preflight)
-        form.addRow(presets)
-        params,p = self.page("参数")
+        self.load_config_button = self.button(home.page_actions,"载入配置",self.load_preset)
+        self.load_config_button.setIcon(icon('folder'))
+        self.button(home.page_actions,"保存配置",self.save_preset).setIcon(icon('save'))
+        checks = W.QHBoxLayout()
+        self.check_summary = W.QLabel('尚未预检    ·    选择素材后可检查文件和轨道')
+        self.check_summary.setWordWrap(True)
+        self.check_summary.setTextFormat(C.Qt.PlainText)
+        self.check_summary.setObjectName('checkSummary')
+        checks.addWidget(self.check_summary,1)
+        self.preflight_button = self.button(checks,'素材预检',self.preflight)
+        self.preflight_button.setIcon(icon('check'))
+        home.addRow(checks)
+        placeholders = dict(model='选择 PMX 模型', motion='可选，留空则仅导入模型（保留骨架与表情）', lipsync='可添加表情、口型及眼神文件',
+                            scene='可选  ·  .blend', camera='可选  ·  .vmd',project='选择 .uproject 文件')
+        for key, hint in placeholders.items():
+            self.inputs[key].setPlaceholderText(hint)
+        params,p = self.page("导出参数")
         self.parameters_tab_index = self.tabs.indexOf(params)
         for key,label,val,lo,hi in (("fps","帧率（保持动作时长）",30,1,240),
             ("start","导出开始帧",0,0,1000000),("end","导出结束帧（0=自动）",0,0,1000000),
@@ -315,7 +388,9 @@ class Window(W.QMainWindow):
         for axis in "xyz":
             self.number(transforms,"camera_"+axis,"镜头 "+axis.upper()+" 偏移（米）",0,-10000,10000,3)
         self.number(transforms,"scene_scale","场景比例（独立于 MMD）",1,.0001,10000,4)
-        materials = self.parameter_group(p,"材质转换与适配")
+        scene_page, self.scene_form = self.page('场景还原')
+        self.scene_appearance_tab_index = self.tabs.indexOf(scene_page)
+        materials = self.parameter_group(self.scene_form,"材质转换与适配")
         material_strategy = W.QComboBox()
         for label, value in (("自动：按材质语义选择节点、混合或烘焙", "auto"), ("优先 UE 节点", "nodes"),
                              ("混合还原", "hybrid"), ("完整烘焙", "bake")):
@@ -356,7 +431,7 @@ class Window(W.QMainWindow):
         resolution.setCurrentIndex(resolution.findData(2048))
         self.inputs["bake_resolution"] = resolution
         materials.addRow("新增材质烘焙分辨率",resolution)
-        imports = self.parameter_group(p,"场景导入与碰撞")
+        imports = self.parameter_group(self.scene_form,"场景导入与碰撞")
         scene_format = W.QComboBox()
         scene_format.addItem("USD Stage（推荐）", "usd_stage")
         scene_format.addItem("第一阶段 FBX 兼容通路", "fbx_legacy")
@@ -398,6 +473,7 @@ class Window(W.QMainWindow):
         self.task_tab_index = self.tabs.indexOf(progress)
         self.status = W.QLabel("就绪")
         self.status.setWordWrap(True)
+        self.status.setTextFormat(C.Qt.PlainText)
         progress_layout.addRow(self.status)
         self.progress=W.QProgressBar()
         self.progress.setRange(0,1)
@@ -419,6 +495,8 @@ class Window(W.QMainWindow):
         progress_layout.addRow(self.module_tree)
         self.log = W.QPlainTextEdit()
         self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(5000)
+        self.log.setPlaceholderText('任务启动后在这里显示执行记录。可通过下方按钮恢复已有任务。')
         self.log.setMinimumHeight(290)
         self.log_highlighter = LogHighlighter(self.log.document())
         progress_layout.addRow(self.log)
@@ -433,26 +511,65 @@ class Window(W.QMainWindow):
         progress_layout.addRow(connections)
         self.build_navigation()
         footer = W.QHBoxLayout()
-        footer.addStretch(1)
-        self.button(footer,"停止任务",self.stop)
+        self.scope_summary = W.QLabel()
+        self.scope_summary.setObjectName('scopeText')
+        self.scope_summary.setSizePolicy(W.QSizePolicy.Ignored,W.QSizePolicy.Preferred)
+        self.task_phase = W.QLabel()
+        self.task_phase.setObjectName('taskPhase')
+        footer.addWidget(self.task_phase)
+        footer.addWidget(self.scope_summary,1)
+        self.footer_progress = W.QProgressBar()
+        self.footer_progress.setFixedWidth(125)
+        self.footer_progress.setFixedHeight(20)
+        footer.addWidget(self.footer_progress)
+        self.stop_button = self.button(footer,"停止任务",self.stop)
+        self.stop_button.setObjectName('danger')
+        self.force_button = self.button(footer,'强制结束…',self.confirm_force_stop)
+        self.force_button.setObjectName('danger')
+        self.force_button.hide()
+        self.stop_button.hide()
+        self.started_at = None
+        self.controller_transition = False
+        self.poll_worker = None
+        self.pending_stop = False
+        self.last_poll_error = None
         self.tabs.currentChanged.connect(self._update_main_start_button_state)
         self._update_main_start_button_state()
-        action_bar = W.QWidget()
+        self.action_bar = action_bar = W.QWidget()
         action_bar.setObjectName('operationActions')
         action_layout = W.QVBoxLayout(action_bar)
         action_layout.setContentsMargins(20,12,20,16)
         action_layout.setSpacing(12)
-        action_layout.addLayout(workflows)
         action_layout.addLayout(footer)
+        action_layout.addLayout(workflows)
+        for key in ('model','motion','scene','camera','project','lipsync'):
+            self.inputs[key].textChanged.connect(self.invalidate_preflight)
+        self.multi_character_button.toggled.connect(self.invalidate_preflight)
+        for field in self.inputs.values():
+            if isinstance(field,W.QComboBox):
+                field.currentIndexChanged.connect(self.invalidate_preflight)
+            elif isinstance(field,W.QAbstractSpinBox):
+                field.valueChanged.connect(self.invalidate_preflight)
+            elif isinstance(field,W.QCheckBox):
+                field.toggled.connect(self.invalidate_preflight)
         operation_layout.addWidget(action_bar)
         for widget in self.findChildren(W.QAbstractSpinBox)+self.findChildren(W.QComboBox):
             widget.installEventFilter(self)
         self.motion = MotionEffects(self)
         self.timer = C.QTimer(self)
-        self.timer.timeout.connect(self.poll)
+        self.timer.timeout.connect(self.timer_poll)
         self.timer.start(1000)
+        self.update_bridge_status()
         self.update_scene_actions()
+        if self.startup_errors:
+            self.log.appendPlainText('\n'.join(self.startup_errors))
+            self.check_summary.setText('配置读取异常，已保留原文件。详见任务与日志。')
         self.scan()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'pair'):
+            self.pair.setDirection(W.QBoxLayout.TopToBottom if self.width()<1100 else W.QBoxLayout.LeftToRight)
 
     def eventFilter(self,widget,event):
         if (event.type() in (C.QEvent.MouseButtonPress, C.QEvent.FocusIn)
@@ -467,6 +584,11 @@ class Window(W.QMainWindow):
     def build_character_settings_page(self, files_form):
         page, p = self.page('角色设置')
         self.character_settings_tab_index = self.tabs.indexOf(page)
+        base = p
+        profile_card,p,_ = panel('person','材质与几何')
+        base.addRow(profile_card)
+        self.profile_fields = p
+        self.parent_rows = []
         for key, label, default in (("character_master_material", "角色母材质", "/Game/SelfMakeMaterial/Material/M_00"),
                                     ("eye_master_material", "眼睛母材质", "/Game/SelfMakeMaterial/Material/M_00_Eye")):
             row = W.QHBoxLayout()
@@ -479,7 +601,7 @@ class Window(W.QMainWindow):
             self.inputs[key] = field
             row.addWidget(field)
             self.button(row, "选择 UE 材质…", lambda _=False, k=key: self.browse_ue_material(k))
-            self.path_row(p,label,row)
+            self.parent_rows.append(self.path_row(p,label,row))
         profile_choice = W.QComboBox()
         for title, value, tip in (
                 ('UE 官方卡通（默认）', 'ue_official_toon', '工具使用 UE 官方 Substrate Toon 节点创建角色母材质；需启用 Substrate Blendable GBuffer。不使用自选母材质路径。'),
@@ -494,16 +616,25 @@ class Window(W.QMainWindow):
         profile_choice.setCurrentIndex(profile_choice.findData('character_pbr'))
         profile_choice.setToolTip('官方卡通由工具自动生成母材质；ZZZ 和自选方案使用对应的 UE 母材质。详细规则见各选项的悬停说明。')
         self.inputs['character_material_profile'] = profile_choice
-        p.addRow('角色母材质适配配置', profile_choice)
+        p.insertRow(1,'材质方案', profile_choice)
         cel_colors = W.QComboBox()
         from .character_cel import COLOR_MODES
         for value, title in COLOR_MODES.items(): cel_colors.addItem(title, value)
         cel_colors.setToolTip('B继承Cel对应部位实例的阴影色；A保留原配色并使用中性阴影。曲线不变。')
         self.inputs['character_cel_color_mode'] = cel_colors
         p.addRow('卡通明暗配色', cel_colors)
+        from .character_pbr_dialog import RealisticPicker
+        self.realistic_picker = RealisticPicker()
+        self.realistic_picker.restore(self.saved_realistic)
+        p.addRow('PBR 预设', self.realistic_picker)
+        for field in (self.realistic_picker.suite,self.realistic_picker.color,*self.realistic_picker.categories.values()):
+            field.currentIndexChanged.connect(self.invalidate_preflight)
+            field.currentIndexChanged.connect(lambda *_: self.remember_character_rows())
         pbr_configure = W.QPushButton('分析与配置材质…')
         pbr_configure.clicked.connect(self.configure_character_pbr)
         p.addRow('角色材质与贴图', pbr_configure)
+        preset_card,preset_fields,_ = panel('folder','UE 材质配置')
+        base.addRow(preset_card)
         preset_path = W.QLineEdit()
         preset_path.setPlaceholderText('可选：导入角色时载入已保存的 UE 材质配置 JSON')
         preset_path.setToolTip('按槽位身份／名称覆盖材质，包含手调参数和自选母材质。目标工程需有对应母材质与贴图；不修改网格或动作。')
@@ -513,12 +644,12 @@ class Window(W.QMainWindow):
         preset_row.addWidget(preset_path)
         self.button(preset_row, '选择配置…', self.browse_character_material_preset)
         self.button(preset_row, '清空', preset_path.clear)
-        p.addRow('导入时复用材质', preset_row)
+        preset_fields.addRow('导入时复用材质', preset_row)
         preset_actions = W.QHBoxLayout()
         self.material_preset_save_button = self.button(preset_actions, '保存 UE 选中角色材质…', self.save_character_material_preset)
         self.material_preset_apply_button = self.button(preset_actions, '配置应用到 UE 选中角色…', self.apply_character_material_preset)
         self.material_preset_undo_button = self.button(preset_actions, '撤销上次配置应用', self.undo_character_material_preset)
-        p.addRow('UE 材质配置文件', preset_actions)
+        preset_fields.addRow(preset_actions)
         scattering = W.QComboBox()
         scattering.addItem('中间散射（默认）', 'balanced_v1')
         scattering.addItem('原暖色散射', 'legacy_v8')
@@ -531,7 +662,8 @@ class Window(W.QMainWindow):
         self.inputs['character_skin_tone'] = skin_tone_picker()
         p.addRow('肤色预设', self.inputs['character_skin_tone'])
         self.inputs['character_hosiery_material'] = surface_picker('hosiery')
-        p.addRow('丝袜材质', self.inputs['character_hosiery_material'])
+        p.addRow('基础丝袜预设', self.inputs['character_hosiery_material'])
+        self.inputs['character_hosiery_material'].setToolTip('未选择写实尼龙，或自动识别需要复核时，回到此基础预设。')
         soft_shadows = W.QCheckBox('导入角色时使用柔和阴影')
         soft_shadows.setChecked(True)
         soft_shadows.setToolTip('内置PBR角色的新预览关卡使用柔光；有场景时柔化工具导入灯光的投影，保留强度与位置。关闭可保留原灯光设置。')
@@ -554,6 +686,7 @@ class Window(W.QMainWindow):
             self.geometry_description.setText(geometry.currentText()+'；局部范围包含身体、脸、脖子、嘴唇和全身贴身软层。')
         geometry.currentIndexChanged.connect(geometry_changed)
         geometry_changed()
+        p = base
         profile_choice.currentIndexChanged.connect(self.update_character_material_profile)
         defaults = W.QHBoxLayout()
         defaults.addStretch(1)
@@ -570,7 +703,7 @@ class Window(W.QMainWindow):
             self.number(transforms,key,label,0,-100000,100000)
         compatibility = self.parameter_group(p,"角色通路与兼容")
         backend = W.QComboBox()
-        backend.addItem("默认：MMDBridge Mode 1 → 角色双 FBX", "mmdbridge_fbx")
+        backend.addItem("默认：角色 FBX（有动作时使用 Mode 1）", "mmdbridge_fbx")
         backend.addItem("旧 Blender / FBX（不烘焙物理）", "fbx_legacy")
         backend.addItem("MMD2Unreal（Legacy）", "mmd2unreal")
         self.inputs["character_backend"] = backend
@@ -580,7 +713,7 @@ class Window(W.QMainWindow):
         compatibility.addRow("角色导入通路", backend)
         self.update_character_material_profile()
         hint = W.QLabel(
-            "默认通路从原始 PMX/VMD 开始，先修复骨名与显示枠，再由 MMD/MMDBridge Mode 1 烘焙。\n"
+            "仅选 PMX 将按绑定姿势导入，无需物理烘焙。选择主动作后，先修复骨名与显示枠，再由 MMD/MMDBridge Mode 1 烘焙。\n"
             "旧 Blender / FBX 不执行物理烘焙；MMD2Unreal 继续保留为 Legacy。")
         hint.setWordWrap(True)
         compatibility.addRow(hint)
@@ -590,9 +723,10 @@ class Window(W.QMainWindow):
         self.path_row(compatibility,'母材质配置目录',profile_directory)
 
     def build_scene_appearance_page(self):
-        page, form = self.page('场景还原')
-        self.scene_appearance_tab_index = self.tabs.indexOf(page)
-        rendering = self.parameter_group(form,"渲染与显存")
+        form = self.scene_form
+        render_page, render_form = self.page('渲染与对照')
+        self.render_tab_index = self.tabs.indexOf(render_page)
+        rendering = self.parameter_group(render_form,"渲染与显存")
         pipeline = W.QComboBox()
         pipeline.addItem('Lumen', 'lumen')
         pipeline.addItem('路径追踪（现有还原基线）', 'path_tracing')
@@ -641,10 +775,13 @@ class Window(W.QMainWindow):
         hint = W.QLabel('以上光影参数用于下一次场景转换。已有场景仅切换渲染管线时复用原资产；修改光影参数后需重新导入。')
         hint.setWordWrap(True)
         fog.addRow(hint)
+        scene_panel, tools, _ = panel('scene','已导入场景')
+        form.addRow(scene_panel)
+        form = tools
         actions = W.QGridLayout()
         actions.setDefaultPositioning(3,C.Qt.Horizontal)
         self.scene_result_button = self.button(actions, '选择已转换场景任务…', self.load_scene_results)
-        self.scene_parameters_button = self.button(actions, '打开材质与其他参数', lambda: self.tabs.setCurrentIndex(self.parameters_tab_index))
+        self.scene_parameters_button = self.button(actions, '打开材质转换设置',self.open_conversion_settings)
         self.scene_reconvert_button = self.button(actions, '按当前策略重做材质', self.reconvert_scene_materials)
         self.white_repair_button = self.button(actions, '补修白模（实验性）', self.repair_white_materials)
         self.white_undo_button = self.button(actions, '撤销上次白模补修', self.undo_material_repair)
@@ -652,7 +789,7 @@ class Window(W.QMainWindow):
         self.material_restoration_button=self.button(actions,'材质还原结果',self.show_material_restoration_report)
         self.material_analysis_stop_button=self.button(actions,'停止材质分析',self.stop_material_analysis)
         self.material_analysis_stop_button.setEnabled(False)
-        self.material_calibration_button=self.button(actions,'独立性能校准',self.calibrate_scene_materials)
+        self.material_calibration_button=self.button(render_form.page_actions,'独立性能校准',self.calibrate_scene_materials)
         form.addRow(actions)
         surfaces = W.QHBoxLayout()
         self.surface_switch_button = self.button(surfaces, '分析／切换 UE 选中物体的材质…', self.switch_selected_materials)
@@ -661,6 +798,8 @@ class Window(W.QMainWindow):
         self.scene_result_label = W.QLabel('未选择场景任务；完成导入或选择已有任务后可生成对照。')
         self.scene_result_label.setWordWrap(True)
         form.addRow('当前任务', self.scene_result_label)
+        form = render_form
+        self.button(form.page_actions,'选择场景任务…',self.load_scene_results).setProperty('needs_idle', True)
         self.scene_assets_label = W.QLabel()
         self.scene_assets_label.setWordWrap(True)
         self.scene_assets_label.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
@@ -677,6 +816,9 @@ class Window(W.QMainWindow):
         self.ue_reference_button = self.button(renders, '渲染 UE 参考帧', lambda: self.render_scene_reference('ue'))
         self.comparison_button = self.button(renders, '生成对照与差分', self.compare_scene_reference)
         form.addRow(renders)
+        card, background, _ = panel('render','后台渲染')
+        form.addRow(card)
+        result_form, form = form, background
         self.background_preset = W.QComboBox()
         self.background_preset.setEditable(True)
         self.background_preset.setMinimumContentsLength(20)
@@ -715,6 +857,7 @@ class Window(W.QMainWindow):
             '沿用预设的画质、采样和控制台变量，只补齐缺少的渲染／文件输出设置；源预设保持不变。')
         self.background_status.setWordWrap(True)
         form.addRow(self.background_status)
+        form = result_form
         reviews = W.QHBoxLayout()
         self.show_comparison_button = self.button(reviews, '查看对照图', lambda: self.show_scene_visual('comparison.png'))
         self.scene_report_button = self.button(reviews, '查看还原报告', self.report)
@@ -725,7 +868,14 @@ class Window(W.QMainWindow):
         form.addRow(images)
         note = W.QLabel('首次运行需准备 Blender 5.2 或 5.3、UE 官方插件（USD、OpenColorIO、MovieRenderPipeline）和本工具桥接插件。安装后重启 UE。')
         note.setWordWrap(True)
-        form.addRow(note)
+        self.environment_form.addRow(note)
+
+    def open_conversion_settings(self):
+        self.tabs.setCurrentIndex(self.scene_appearance_tab_index)
+        page = self.tabs.currentWidget()
+        toggle = next(b for b in page.findChildren(W.QToolButton,'sectionToggle') if b.text()=='材质转换与适配')
+        toggle.setChecked(True)
+        page.ensureWidgetVisible(toggle)
 
     def analyze_scene_materials(self):
         import threading
@@ -780,13 +930,32 @@ class Window(W.QMainWindow):
             layout.addWidget(table);dialog.setAttribute(C.Qt.WA_DeleteOnClose);dialog.show()
         except Exception as exc:self.error(exc)
 
-    def calibrate_scene_materials(self):
-        try:
-            run=self.controller.render_background(self.background_preset.currentText().strip(),
-                pipeline=self.inputs['scene_render_pipeline'].currentData(),calibration=True)
-            self.log.appendPlainText('独立进程场景 GPU 校准：'+str(run)+'；逐字段候选仍需隔离校准，场景时间不能当作单材质时间。')
+    def begin_operation(self, fn, message, *, show_tasks=False):
+        # All widget reads happen before fn is passed to a worker.
+        if self.workers or self.controller_transition or self.poll_worker or self.main_flow_locked:
+            return
+        self.controller_transition = True
+        self.last_state = None
+        self.status.setText('正在检查任务和工程…')
+        self.lock(True)
+        def ready(result):
+            self.controller_transition = False
+            self.last_state = None
+            self.log.appendPlainText(message + (str(result) if result else ''))
             self.lock(True)
-        except Exception as exc:self.error(exc)
+            if show_tasks:
+                self.tabs.setCurrentIndex(self.task_tab_index)
+        def release():
+            if self.controller_transition:
+                self.controller_transition = False
+                self.lock(False)
+        self.execute(fn, ready, cleanup=release)
+
+    def calibrate_scene_materials(self):
+        preset = self.background_preset.currentText().strip()
+        pipeline = self.inputs['scene_render_pipeline'].currentData()
+        self.begin_operation(lambda:self.controller.render_background(preset,pipeline=pipeline,calibration=True),
+                             '独立进程场景 GPU 校准，耗时只代表整个场景。输出目录  ')
 
     def resume_scene_background(self):
         try:
@@ -796,14 +965,15 @@ class Window(W.QMainWindow):
                 if not path:return
                 request=read_json(Path(path))
                 session={'request':request,'run':str(Path(path).parent)}
-            self.controller.render_background(session['request']['preset'],resume=session['run'])
-            self.lock(True)
+            preset,run = session['request']['preset'],session['run']
+            self.begin_operation(lambda:self.controller.render_background(preset,resume=run),'正在恢复后台渲染  ')
         except Exception as exc:self.error(exc)
 
     def load_scene_results(self):
         path, _ = W.QFileDialog.getOpenFileName(self, '选择已转换的 USD 场景任务', self.task_dialog_folder(), 'Job (job.json)')
         if path:
             try:
+                self.validate_settings_data(read_json(path)['settings'])
                 job = self.controller.load_scene_results(Path(path).parent)
                 self.apply_settings(job.data['settings'], existing_job=True)
                 self.last_state = None
@@ -835,8 +1005,8 @@ class Window(W.QMainWindow):
             buttons.button(W.QDialogButtonBox.Ok).setText('开始补修原场景')
             buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
             if dialog.exec()!=W.QDialog.Accepted:return
-            folder=self.controller.repair_white_materials([identity for identity,check in choices if check.isChecked()])
-            self.log.appendPlainText('实验性白模补修批次：'+str(folder));self.last_state=None;self.lock(True)
+            selected = [identity for identity,check in choices if check.isChecked()]
+            self.begin_operation(lambda:self.controller.repair_white_materials(selected),'实验性白模补修批次  ')
         except Exception as exc:self.error(exc)
 
     def switch_selected_materials(self):
@@ -889,7 +1059,8 @@ class Window(W.QMainWindow):
             chosen = mode.currentData()
             self.execute(lambda: self.controller.switch_selected_materials(targets, chosen),
                          lambda result: self.log.appendPlainText('已切换 '+str(result['count'])+' 个材质槽；请检查画面。还原点：'+result['folder']))
-        self.execute(lambda: self.controller.inspect_selected_materials(self.inputs['project'].text().strip()), selected)
+        project = self.inputs['project'].text().strip()
+        self.execute(lambda: self.controller.inspect_selected_materials(project), selected)
 
     def undo_selected_materials(self):
         self.execute(self.controller.undo_selected_materials,
@@ -900,27 +1071,18 @@ class Window(W.QMainWindow):
             folders=sorted((self.controller.job.folder/'MaterialRepairs').glob('R_*'),reverse=True)
             batch=next((p for p in folders if (p/'receipt.json').is_file() and read_json(p/'receipt.json').get('committed') and not read_json(p/'receipt.json').get('undone')),None)
             if not batch:raise ValueError('没有可撤销的补修批次')
-            self.controller.undo_material_repair(batch.name);self.last_state=None;self.lock(True)
+            self.begin_operation(lambda:self.controller.undo_material_repair(batch.name),'正在撤销材质补修  ')
         except Exception as exc:self.error(exc)
 
     def reconvert_scene_materials(self):
-        try:
-            archive = self.controller.reconvert_scene_materials(self.settings())
-            self.log.appendPlainText('旧材质与图片已归档：' + str(archive))
-            self.last_state = None
-            self.lock(True)
-        except Exception as exc:
-            self.error(exc)
+        settings = copy.deepcopy(self.settings())
+        self.begin_operation(lambda:self.controller.reconvert_scene_materials(settings),'旧材质与图片已归档  ')
 
     def render_scene_reference(self, kind):
-        try:
-            self.controller.render_reference(kind, pipeline=self.inputs['scene_render_pipeline'].currentData(),
-                                             memory_profile=self.inputs['ue_render_memory_profile'].currentData())
-            self.lock(True)
-            self.tabs.setCurrentIndex(self.task_tab_index)
-            self.update_scene_actions()
-        except Exception as exc:
-            self.error(exc)
+        pipeline = self.inputs['scene_render_pipeline'].currentData()
+        memory = self.inputs['ue_render_memory_profile'].currentData()
+        self.begin_operation(lambda:self.controller.render_reference(kind,pipeline=pipeline,memory_profile=memory),
+                             '开始渲染参考帧  '+kind,show_tasks=True)
 
     def choose_background_output(self):
         folder = W.QFileDialog.getExistingDirectory(self, '选择后台渲染输出目录',
@@ -933,28 +1095,13 @@ class Window(W.QMainWindow):
         output = self.background_output.text().strip()
         frame = self.background_frame.value() if self.background_range.currentData() == 'frame' else None
         pipeline = self.inputs['scene_render_pipeline'].currentData()
-        self.lock(True)
-        def started(result):
-            if isinstance(result, tuple):
-                self.lock(False)
-                self.error(result[1])
-                return
-            self.log.appendPlainText('后台 UE 渲染已启动：' + str(result))
-            self.lock(True)
-            self.last_state = None
-            self.update_scene_actions()
-        def launch():
-            try:
-                return self.controller.render_background(preset, output, frame, pipeline)
-            except Exception as exc:
-                return ('error', str(exc))
-        self.execute(launch, started)
+        self.begin_operation(lambda:self.controller.render_background(preset,output,frame,pipeline),
+                             '后台 UE 渲染已启动  ')
 
     def stop_scene_background(self):
         try:
-            self.controller.stop_background()
-            self.lock(False)
-            self.background_status.setText('后台渲染已停止；已写出的文件保留。')
+            self.stop()
+            self.background_status.setText('正在等待后台渲染进程停止…')
         except Exception as exc:
             self.error(exc)
 
@@ -981,25 +1128,33 @@ class Window(W.QMainWindow):
         if not path or not path.is_file():
             self.error('对照图尚未生成')
             return
-        if name == 'ue.png' and (path.parent/'ue_render.json').is_file():
-            receipt = read_json(path.parent/'ue_render.json')
-            if receipt.get('complete') is False or (receipt.get('image_sha256') and file_hash(path) != receipt['image_sha256']):
-                self.error('UE 图片与成功回执不匹配，请等待渲染完成或重新渲染')
-                return
-        if name == 'comparison.png' and (path.parent/'difference.json').is_file():
-            hashes = read_json(path.parent/'difference.json').get('image_hashes',{})
-            if any(not (path.parent/(key+'.png')).is_file() or file_hash(path.parent/(key+'.png')) != digest
-                   for key,digest in hashes.items() if key in ('blender','ue')):
-                self.error('参考帧已更新，请重新生成对照与差分')
-                return
+        if path in self.pending_visuals:
+            return
+        self.pending_visuals.add(path)
+        job = self.controller.job
+        def load():
+            desktop_flow.verify_visual(path)
+            image = G.QImage(str(path))
+            if image.isNull():
+                raise ValueError('参考帧文件无法读取，请检查输出')
+            return image
+        def display(image):
+            if job is self.controller.job:
+                self.display_visual(name,image)
+        self.execute(load,display,cleanup=lambda:self.pending_visuals.discard(path))
+
+    def display_visual(self,name,image):
         dialog = W.QDialog(self)
         dialog.setWindowTitle({'blender.png':'Blender 参考图', 'ue.png':'UE 渲染图',
                               'comparison.png':'Blender / UE / 差分 ×4'}.get(name,name) + ' · 需复核')
         dialog.resize(1100, 520)
         layout = W.QVBoxLayout(dialog)
         label = W.QLabel()
-        pixmap = G.QPixmap(str(path))
-        label.setPixmap(pixmap.scaled(1060, 460, C.Qt.KeepAspectRatio, C.Qt.SmoothTransformation))
+        pixmap = G.QPixmap.fromImage(image)
+        bounds = self.screen().availableGeometry()
+        label.setAlignment(C.Qt.AlignCenter)
+        label.setPixmap(pixmap.scaled(min(1060,bounds.width()-64),min(460,bounds.height()-100),
+                                      C.Qt.KeepAspectRatio, C.Qt.SmoothTransformation))
         layout.addWidget(label)
         dialog.setAttribute(C.Qt.WA_DeleteOnClose)
         dialog.show()
@@ -1012,12 +1167,44 @@ class Window(W.QMainWindow):
         self.log.appendPlainText('已复制完整 MRQ 配置：' + self.scene_mrq_path)
 
     def update_scene_actions(self):
+        try:
+            self._refresh_scene_actions()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            for button in (self.background_render_button,self.scene_reconvert_button,self.white_repair_button,
+                           self.white_undo_button,self.surface_undo_button,self.ue_reference_button,
+                           self.surface_switch_button,self.background_resume_button,self.blender_reference_button):
+                button.setEnabled(False)
+            self.background_stop_button.setEnabled(bool((self.controller.standalone_render or {}).get('active')))
+            self.poll_error(exc)
+            self._update_main_start_button_state()
+
+    def scene_overview(self,folder):
+        if not folder:
+            self.overview_key = None
+            return {},False,False
+        key = desktop_flow.scene_key(folder)
+        if key == self.overview_key:
+            return self.overview
+        if self.overview_pending or self.controller_transition:
+            return {},False,False
+        def ready(summary):
+            self.overview_key,self.overview = key,summary
+        if key[1][0]+key[2][0] < 512*1024:
+            ready(desktop_flow.scene_summary(folder))
+            return self.overview
+        def failure(exc):
+            ready(({},False,False))
+            self.poll_error(exc)
+        self.overview_pending = True
+        self.execute(lambda:desktop_flow.scene_summary(folder),ready,
+                     cleanup=lambda:setattr(self,'overview_pending',False),on_error=failure)
+        return {},False,False
+
+    def _refresh_scene_actions(self):
         job = self.controller.job
         folder = job.folder if job else None
+        assets,ready,repair = self.scene_overview(folder)
         busy = self.main_flow_locked or bool(self.workers) or bool(self.controller.processes) or self.controller.reference_busy()
-        scene = read_json(folder / 'manifest.json').get('scene', {}) if folder and (folder / 'manifest.json').exists() else {}
-        report = read_json(folder / 'ue_report.json') if folder and (folder / 'ue_report.json').is_file() else {}
-        assets = report.get('assets', {})
         preferred = assets.get('render_presets', {}).get(self.inputs['scene_render_pipeline'].currentData())
         presets = list(dict.fromkeys(path for path in [preferred, assets.get('render_preset'),
             *assets.get('render_presets', {}).values(), *assets.get('memory_presets', {}).values()] if path))
@@ -1032,7 +1219,7 @@ class Window(W.QMainWindow):
         session = self.controller.standalone_render
         background_active = bool(session and session.get('active'))
         self.background_render_button.setEnabled(bool(folder and not busy and assets.get('level') and assets.get('sequence')))
-        self.background_stop_button.setEnabled(background_active)
+        self.background_stop_button.setEnabled(background_active and not self.controller.stop_started)
         self.background_resume_button.setEnabled(bool(self.controller.job and not busy and
             (not session or not session.get('result',{}).get('complete'))))
         self.material_calibration_button.setEnabled(bool(folder and not busy and assets.get('level') and assets.get('sequence')))
@@ -1049,7 +1236,6 @@ class Window(W.QMainWindow):
                     if background_active else ('后台渲染完成，画面需复核' if result.get('complete') else
                     '后台渲染已停止' if result.get('state') == 'stopped' else '后台渲染失败，请查看日志'))
             self.background_status.setText(text + '\n输出：' + session['request']['output'] + '\n日志与回执：' + str(session['run']))
-        ready = bool(scene.get('route') == 'usd_stage' and scene.get('reference_camera'))
         self.scene_result_button.setEnabled(not busy)
         self.material_analysis_button.setEnabled(not busy)
         surface_busy = busy or bool(self.workers)
@@ -1063,8 +1249,7 @@ class Window(W.QMainWindow):
             not read_json(p/'receipt.json').get('undone') for p in surfaces)))
         self.blender_reference_button.setEnabled(ready and not busy)
         self.scene_reconvert_button.setEnabled(bool(folder and not busy and (folder/'scene_checkpoint.json').is_file()))
-        from .material_workflow import white_materials
-        self.white_repair_button.setEnabled(bool(folder and not busy and assets.get('level') and white_materials({'scene':scene},report)))
+        self.white_repair_button.setEnabled(not busy and repair)
         repairs=sorted((folder/'MaterialRepairs').glob('R_*'),reverse=True) if folder else []
         self.white_undo_button.setEnabled(bool(not busy and any((p/'receipt.json').is_file() and read_json(p/'receipt.json').get('committed') and not read_json(p/'receipt.json').get('undone') for p in repairs)))
         self.ue_reference_button.setEnabled(ready and not busy and all(assets.get(key) for key in ('level','sequence','render_preset')))
@@ -1101,6 +1286,9 @@ class Window(W.QMainWindow):
         self.reopen_button.setEnabled(bool(folder and manual_export))
         self.attach_button.setEnabled(bool(folder and manual_export))
         self.resume_button.setEnabled(not busy)
+        for button in self.tabs.widget(self.render_tab_index).findChildren(W.QPushButton):
+            if button.property('needs_idle'):
+                button.setEnabled(not busy)
         self._update_main_start_button_state()
 
     def page(self,title):
@@ -1115,21 +1303,25 @@ class Window(W.QMainWindow):
         form.setRowWrapPolicy(W.QFormLayout.WrapLongRows)
         heading = W.QLabel(title)
         heading.setObjectName('pageTitle')
-        if title in ('参数','角色设置','场景还原'):
+        title_bar = W.QHBoxLayout()
+        title_bar.addWidget(heading)
+        title_bar.addStretch()
+        form.page_actions = title_bar
+        if title in ('导出参数','角色设置','场景还原','渲染与对照'):
             page = W.QWidget()
             stack = W.QVBoxLayout(page)
             stack.setContentsMargins(20,20,20,20)
             stack.setSpacing(13)
             stack.setSizeConstraint(W.QLayout.SetMinAndMaxSize)
             stack.setAlignment(C.Qt.AlignTop)
-            stack.addWidget(heading)
+            stack.addLayout(title_bar)
             stack.addWidget(widget)
             form.setContentsMargins(0,0,0,0)
             form.section_stack = stack
-            form.sections_before_form = title == '场景还原'
+            form.sections_before_form = title in ('场景还原','渲染与对照')
         else:
             page = widget
-            form.addRow(heading)
+            form.addRow(title_bar)
         scroll.setWidget(page)
         self.tabs.addTab(scroll,title)
         # Return the actual tab page so indexOf() and currentChanged handling
@@ -1137,17 +1329,21 @@ class Window(W.QMainWindow):
         return scroll,form
 
     def build_navigation(self):
-        for title,indices in (("工作区",(self.files_tab_index,self.parameters_tab_index,self.character_settings_tab_index,self.scene_appearance_tab_index,self.task_tab_index)),
-                              ("专用工具",(self.camera_cut_tab_index,self.physics_bake_tab_index,self.mmm_tab_index))):
+        icons = iter(('import','person','scene','sliders','render','tasks','camera','fix','legacy','settings'))
+        for title,indices in (("工作区",(self.files_tab_index,self.character_settings_tab_index,
+                self.scene_appearance_tab_index,self.parameters_tab_index,self.render_tab_index,self.task_tab_index)),
+                ("专用工具",(self.camera_cut_tab_index,self.physics_bake_tab_index,self.mmm_tab_index)),
+                ("系统",(self.environment_tab_index,))):
             header = W.QListWidgetItem(title)
             header.setFlags(C.Qt.NoItemFlags)
-            header.setSizeHint(C.QSize(180,48 if title == '工作区' else 76))
+            header.setSizeHint(C.QSize(176,38 if title == '工作区' else 48))
             self.navigation.addItem(header)
             group = W.QWidget()
             group.setObjectName('navigationGroup')
             group_layout = W.QVBoxLayout(group)
-            group_layout.setContentsMargins(10,6,10,6)
-            if title == '专用工具':
+            group_layout.setContentsMargins(10,0,10,0)
+            group_layout.setSpacing(0)
+            if title != '工作区':
                 group_layout.addStretch(1)
                 divider = W.QFrame()
                 divider.setObjectName('navigationDivider')
@@ -1163,7 +1359,8 @@ class Window(W.QMainWindow):
                 item = W.QListWidgetItem(self.tabs.tabText(index))
                 item.setData(C.Qt.UserRole,index)
                 item.setToolTip(self.tabs.tabText(index))
-                item.setSizeHint(C.QSize(180,48))
+                item.setIcon(icon(next(icons)))
+                item.setSizeHint(C.QSize(176,44))
                 self.navigation.addItem(item)
         self.select_navigation(self.tabs.currentIndex())
 
@@ -1212,7 +1409,7 @@ class Window(W.QMainWindow):
 
     def build_physics_bake_page(self):
         """独立PhysicsBake预处理工具：只改PMX显示枠，不进入自动化任务流程。"""
-        page, form = self.page("PhysicsBakeFix")
+        page, form = self.page("物理骨修复")
         self.physics_bake_tab_index = self.tabs.indexOf(page)
         intro = W.QLabel(
             "独立工具流程：选择 PMX → 检测 → 人工复核 → 修复 → 输出新 PMX。\n"
@@ -1315,7 +1512,7 @@ class Window(W.QMainWindow):
         自动检测只作为首次配置的辅助。所有写操作都限制在
         `%LOCALAPPDATA%/MMDBridge/mmm_runtime/` 或用户明确选择的 MMM 目录里。
         """
-        page, form = self.page("MMM 物理烘焙（已弃用）")
+        page, form = self.page("兼容工具")
         self.mmm_tab_index = self.tabs.indexOf(page)
         intro = W.QLabel(
             "已弃用：暂时停止维护，现有功能仍可使用；推荐默认 MMDBridge 角色流程。\n"
@@ -1634,7 +1831,7 @@ class Window(W.QMainWindow):
 
     def build_camera_cut_page(self):
         """Sparse frame-rate editing uses the existing standalone tool route."""
-        page, form = self.page("Frame Rate Upgrade")
+        page, form = self.page("镜头升帧")
         self.camera_cut_tab_index = self.tabs.indexOf(page)
         intro = W.QLabel(
             "独立工具流程：Probe → Detect → 复核跳切帧 → 升帧并验证。\n"
@@ -1787,6 +1984,16 @@ class Window(W.QMainWindow):
         layout.addWidget(b)
         return b
 
+    def choose_project(self):
+        if not self.inputs['project'].isEnabled():
+            self.tabs.setCurrentIndex(self.environment_tab_index)
+            return
+        path,_ = W.QFileDialog.getOpenFileName(self,'选择 UE 工程',self.path_dialog_folder('project'),
+                                                'Unreal (*.uproject)')
+        if path:
+            self.inputs['project'].setText(path)
+            self.update_bridge_status()
+
     def update_bridge_status(self):
         project = self.inputs["project"].text().strip()
         status = bridge_status(project, self.controller.home)
@@ -1795,6 +2002,12 @@ class Window(W.QMainWindow):
         style = f"color:{color};font-weight:600;"
         self.bridge_status_label.setText(text)
         self.bridge_status_label.setStyleSheet(style)
+        self.header_status.setText('●  ' + self.header_status.fontMetrics().elidedText(text,C.Qt.ElideRight,204))
+        self.header_status.setStyleSheet(style)
+        self.header_status.setToolTip(text)
+        self.project_nav.setText(self.project_nav.fontMetrics().elidedText(
+            Path(project).stem if project else '选择 UE 工程', C.Qt.ElideMiddle,210))
+        self.project_nav.setToolTip(project or '选择 .uproject 文件')
         self.camera_cut_bridge_status.setText(text)
         self.camera_cut_bridge_status.setStyleSheet(style)
 
@@ -1854,7 +2067,7 @@ class Window(W.QMainWindow):
             if key == 'lipsync' and character.get('supplementary_motions'):
                 field.set_paths(character['supplementary_motions'])
             field.setObjectName(key)
-            field.setPlaceholderText('选择 PMX 文件' if key == 'model' else '选择 VMD 文件')
+            field.setPlaceholderText(dict(model='选择 PMX 文件', motion='留空仅导入模型', lipsync='可选补充动作')[key])
             layout.addWidget(field)
             def browse(_=False, edit=field, role=key):
                 current = edit.property('source_path') or self.inputs[role].text().strip()
@@ -1949,8 +2162,12 @@ class Window(W.QMainWindow):
                 self.inputs['lipsync'].set_paths(primary.get('supplementary_motions', []))
             self.supplementary_manage_button.setText(f'列表（{len(self.inputs["lipsync"].paths())}）…')
             self.path_values['lipsync'] = primary['lipsync']
+            self.invalidate_preflight()
         try:
+            if self.bad_path_memory or getattr(self,'_loading_motion_inputs',False):
+                return
             atomic_json(self.dialog_paths_file, {'paths': self.dialog_paths, 'values': self.path_values,
+                                                 'character_realistic': self.realistic_picker.value() if hasattr(self,'realistic_picker') else self.saved_realistic,
                                                  'character_pbr_options': self.character_pbr_options,
                                                  'character_material_overrides': self.character_material_overrides,
                                                  'character_custom_materials': self.character_custom_materials,
@@ -1964,6 +2181,7 @@ class Window(W.QMainWindow):
 
     def path_row(self,form,label,field):
         container = W.QWidget()
+        container.setProperty('panelBody',True)
         layout = W.QVBoxLayout(container)
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(6)
@@ -1992,7 +2210,10 @@ class Window(W.QMainWindow):
         if text:
             self.dialog_paths[key] = text
         try:
+            if self.bad_path_memory or getattr(self,'_loading_motion_inputs',False):
+                return
             atomic_json(self.dialog_paths_file, {'paths': self.dialog_paths, 'values': self.path_values,
+                                                 'character_realistic': self.realistic_picker.value() if hasattr(self,'realistic_picker') else self.saved_realistic,
                                                  'character_pbr_options': self.character_pbr_options,
                                                  'character_material_overrides': self.character_material_overrides,
                                                  'character_custom_materials': self.character_custom_materials,
@@ -2045,23 +2266,32 @@ class Window(W.QMainWindow):
         self.inputs[key] = widget
         form.addRow(label,widget)
 
-    def execute(self,fn,callback,cleanup=None):
+    def execute(self,fn,callback,cleanup=None, *, on_error=None):
         worker = Worker(fn)
         self.workers.append(worker)
-        def finished(result):
-            if isinstance(result,Exception):
-                self.error(result)
-            else:
-                callback(result)
-            self.update_scene_actions()
-        worker.result.connect(finished)
-        def cleaned_up():
-            if cleanup:cleanup()
-            self.workers.remove(worker)
-            self.update_scene_actions()
-        worker.finished.connect(cleaned_up)
+        worker.callback = callback
+        worker.on_error = on_error or self.error
+        worker.cleanup = cleanup
+        worker.finished.connect(self.worker_finished, C.Qt.QueuedConnection)
         worker.start()
         self.update_scene_actions()
+
+    @C.Slot()
+    def worker_finished(self):
+        worker = self.sender()
+        self.workers.remove(worker)
+        try:
+            if isinstance(worker.value,Exception):
+                worker.on_error(worker.value)
+            else:
+                worker.callback(worker.value)
+        except Exception as exc:
+            self.error(exc)
+        finally:
+            if worker.cleanup:
+                worker.cleanup()
+            worker.deleteLater()
+            self.update_scene_actions()
 
     def error(self,exc):
         self.log.appendPlainText(str(exc))
@@ -2073,7 +2303,10 @@ class Window(W.QMainWindow):
         self.tabs.setCurrentIndex(self.task_tab_index)
 
     def scan(self):
-        self.execute(lambda:discover(self.manual_paths),self.show_software)
+        if self.workers or self.main_flow_locked:
+            return
+        paths = list(self.manual_paths)
+        self.execute(lambda:discover(paths),self.show_software)
 
     def show_software(self,items):
         self.software = items
@@ -2098,7 +2331,10 @@ class Window(W.QMainWindow):
         path,_ = W.QFileDialog.getOpenFileName(self,"选择 Blender 或 UnrealEditor","","Executable (*.exe)")
         if path:
             self.manual_paths.append(path)
-            atomic_json(self.controller.home/'software.json',self.manual_paths)
+            if self.unsaved_software:
+                self.log.appendPlainText('软件路径记忆文件损坏，本次仅临时添加路径。')
+            else:
+                atomic_json(self.controller.home/'software.json',self.manual_paths)
             self.scan()
 
     def settings(self):
@@ -2114,6 +2350,7 @@ class Window(W.QMainWindow):
         data['supplementary_motions'] = self.inputs['lipsync'].paths()
         if data.get('character_backend') == 'mmd2unreal' and len(data['supplementary_motions']) <= 1:
             data['supplementary_motions'] = []  # Retain the official single-expression import path.
+        data['character_realistic'] = self.realistic_picker.value()
         data['character_pbr_options'] = self.character_pbr_options
         data['character_skin_color_version'] = self.character_skin_color_version
         data['character_material_overrides'] = self.character_material_overrides
@@ -2149,8 +2386,9 @@ class Window(W.QMainWindow):
                 callback(target)
             except Exception as exc:
                 self.error(exc)
+        project = self.inputs['project'].text().strip() or None
         self.execute(lambda: self.controller.material_surface_command('material_preset_selection',
-            project=self.inputs['project'].text().strip() or None), selected)
+            project=project), selected)
 
     def save_character_material_preset(self):
         def selected(target):
@@ -2158,8 +2396,9 @@ class Window(W.QMainWindow):
                 'character-materials.json', '角色材质配置 (*.json)')
             if not path:
                 return
+            project = self.inputs['project'].text().strip() or None
             self.execute(lambda: self.controller.material_surface_command('material_preset_capture',
-                project=self.inputs['project'].text().strip() or None, target=target['id'],
+                project=project, target=target['id'],
                 filename=path, expected=target['signature']),
                 lambda result: self.log.appendPlainText(f"角色材质配置已保存：{result['file']}（{result['slots']} 个槽位）"))
         self._with_material_preset_target(selected)
@@ -2181,15 +2420,17 @@ class Window(W.QMainWindow):
             if dialog.exec() != W.QDialog.Accepted:
                 return
             mapping = dict(dialog.mapping)
+            project = self.inputs['project'].text().strip() or None
             self.execute(lambda: self.controller.material_surface_command('material_preset_apply',
-                project=self.inputs['project'].text().strip() or None, target=target['id'], filename=path,
+                project=project, target=target['id'], filename=path,
                 expected=target['signature'], mapping=mapping),
                 lambda result: self.log.appendPlainText(f"角色材质配置已应用并保存：{result['count']} 个槽位；独立材质目录 {result['root']}"))
         self._with_material_preset_target(selected)
 
     def undo_character_material_preset(self):
+        project = self.inputs['project'].text().strip() or None
         self.execute(lambda: self.controller.material_surface_command('material_preset_undo',
-            project=self.inputs['project'].text().strip() or None),
+            project=project),
             lambda result: self.log.appendPlainText(f"已撤销角色材质配置应用：{result['count']} 个槽位"))
 
     def configure_character_pbr(self):
@@ -2215,13 +2456,21 @@ class Window(W.QMainWindow):
                     self.character_geometry_overrides = dialog.geometry_overrides
                 self.remember_character_rows()
                 self.log.appendPlainText('角色材质与贴图设置已保存：'+Path(model).name)
-        inspector = inspect_custom if uses_custom_editor(asdict(settings)) else lambda path: inspect_model(path, asdict(settings))
+        inspector = inspect_custom if uses_custom_editor(asdict(settings)) else lambda path: inspect_model(path, asdict(settings), for_editor=settings.character_material_profile=='character_pbr')
         self.execute(lambda: inspector(model), show)
 
     def update_character_material_profile(self):
         selected = self.inputs['character_material_profile'].currentData()
-        for key in ('character_master_material', 'eye_master_material'):
-            self.inputs[key].parentWidget().setEnabled(selected not in ('ue_official_toon', 'character_pbr', 'builtin_cel'))
+        custom = selected not in ('ue_official_toon', 'character_pbr', 'builtin_cel')
+        for row in self.parent_rows:
+            self.profile_fields.setRowVisible(row,custom)
+            row.setEnabled(custom)
+        self.profile_fields.setRowVisible(self.realistic_picker,selected=='character_pbr')
+        self.realistic_picker.setEnabled(selected=='character_pbr' and not self.main_flow_locked)
+        self.profile_fields.setRowVisible(self.inputs['character_cel_color_mode'],selected=='builtin_cel')
+        for key in ('character_skin_scattering','character_soft_shadows','character_skin_material',
+                    'character_skin_tone','character_hosiery_material'):
+            self.profile_fields.setRowVisible(self.inputs[key],selected=='character_pbr')
         for key in ('character_skin_scattering', 'character_soft_shadows', 'character_geometry_mode',
                     'character_skin_material', 'character_skin_tone', 'character_hosiery_material'):
             if key in self.inputs:
@@ -2230,7 +2479,11 @@ class Window(W.QMainWindow):
         backend = self.inputs.get('character_backend')
         self.inputs['character_geometry_mode'].setEnabled(selected in ('character_pbr', 'builtin_cel') and
             (backend is None or backend.currentData() == 'mmdbridge_fbx'))
-        if selected == 'ZZZ_Render_PMX':
+        if self.main_flow_locked:
+            for key in ('character_skin_scattering', 'character_soft_shadows', 'character_geometry_mode',
+                        'character_skin_material', 'character_skin_tone', 'character_hosiery_material','character_cel_color_mode'):
+                self.inputs[key].setEnabled(False)
+        if selected == 'ZZZ_Render_PMX' and not self.main_flow_locked:
             from .character_profiles import load_profiles
             profile = load_profiles(resource_root())['ZZZ_Render_PMX']
             if self.inputs['character_master_material'].text() in ('', Settings().character_master_material):
@@ -2238,7 +2491,48 @@ class Window(W.QMainWindow):
             if self.inputs['eye_master_material'].text() == Settings().eye_master_material:
                 self.inputs['eye_master_material'].clear()
 
+    def validate_settings_data(self, data):
+        desktop_flow.validate_fields(data)
+        for key, value in data.items():
+            field = self.inputs.get(key)
+            if isinstance(field,W.QAbstractSpinBox) and (
+                    type(value) not in (int,float) or not field.minimum() <= value <= field.maximum()):
+                raise ValueError(f'{key} 数值无效或超出范围')
+            if isinstance(field,W.QSpinBox) and type(value) is not int:
+                raise ValueError(f'{key} 必须为整数')
+            if isinstance(field,W.QCheckBox) and (type(value) not in (bool,int) or value not in (0,1)):
+                raise ValueError(f'{key} 开关格式错误')
+            if isinstance(field,W.QLineEdit) and not isinstance(value,str):
+                raise ValueError(f'{key} 文本格式错误')
+            if isinstance(field,W.QComboBox):
+                if value is not None and type(value) not in (str,int,float):
+                    raise ValueError(f'{key} 选项格式错误')
+                if key in ('blender','unreal','character_material_profile'):
+                    if value is not None and not isinstance(value,str):
+                        raise ValueError(f'{key} 需要软件路径或配置名称')
+                    continue
+                if key == 'character_geometry_mode' and value is None:
+                    continue
+                if key == 'fog_occlusion_quality' and value in FOG_LABELS:
+                    continue
+                if key == 'character_skin_tone' and value == '':
+                    continue
+                if key == 'character_skin_material':
+                    from .character_pbr import SURFACE_LIBRARY
+                    if value in SURFACE_LIBRARY['skin']:
+                        continue
+                if value is None or field.findData(value)<0:
+                    raise ValueError(f'{key} 选项无效，请检查配置')
+        for axis,val in zip('xyz',data.get('camera_offset_xyz',[])):
+            field = self.inputs['camera_'+axis]
+            if not field.minimum() <= val <= field.maximum():
+                raise ValueError(f'镜头 {axis} 偏移超出范围')
+        from .character_geometry import MODES
+        if data.get('character_geometry_mode') is not None and data['character_geometry_mode'] not in MODES:
+            raise ValueError('未知角色几何处理方案')
+
     def apply_settings(self,data, existing_job=False):
+        self.validate_settings_data(data)
         self._loading_motion_inputs = True
         try:
             self._apply_settings(data, existing_job=existing_job)
@@ -2246,6 +2540,7 @@ class Window(W.QMainWindow):
             self._loading_motion_inputs = False
         self.supplementary_manage_button.setText(f'列表（{len(self.inputs["lipsync"].paths())}）…')
         self.remember_character_rows()
+        self.invalidate_preflight()
 
     def _apply_settings(self,data, existing_job=False):
         if existing_job:
@@ -2264,6 +2559,8 @@ class Window(W.QMainWindow):
         from .character_geometry import MODES
         if data.get('character_geometry_mode') is not None and data['character_geometry_mode'] not in MODES:
             raise ValueError('未知角色几何处理方案')
+        if existing_job or 'character_material_profile' in data or 'character_realistic' in data:
+            self.realistic_picker.restore(data.get('character_realistic',{}))
         for key in ('character_custom_materials', 'character_pbr_options', 'character_material_overrides', 'character_geometry_overrides', 'character_geometry_candidate_scope'):
             if key in data:
                 import copy
@@ -2276,13 +2573,10 @@ class Window(W.QMainWindow):
             combo = self.inputs['character_skin_scattering']
             combo.setCurrentIndex(combo.findData('legacy_v8'))
         old_fog=data.get('fog_occlusion_quality','legacy' if existing_job else None)
-        if old_fog in ('native_balanced','native_quality','native_detail','legacy','detail','vsm_finer','vsm_nocache'):
+        if old_fog in FOG_LABELS:
             combo=self.inputs['fog_occlusion_quality']
             if combo.findData(old_fog)<0:
-                labels={'legacy':'源高度雾／异质体积','detail':'细遮挡候选',
-                        'vsm_finer':'实验性 VSM 精细缓存','vsm_nocache':'实验性 VSM 无缓存',
-                        'native_balanced':'原生体积雾','native_quality':'原生雾高精度','native_detail':'原生雾细节档'}
-                combo.addItem('旧任务配置：'+labels[old_fog],old_fog)
+                combo.addItem('旧任务配置：'+FOG_LABELS[old_fog],old_fog)
         if existing_job and 'fog_occlusion_quality' not in data:
             self.inputs['fog_occlusion_quality'].setCurrentIndex(self.inputs['fog_occlusion_quality'].findData('legacy'))
         if 'scene_format' in data and 'material_workflow' not in data:
@@ -2368,27 +2662,60 @@ class Window(W.QMainWindow):
             "scene_scale", "scene_light_scale", "scene_frame", "scene_format", "material_strategy", "material_workflow",
             "restore_scene_appearance", "scene_render_pipeline", "ue_render_memory_profile", "foliage_distance_scale", "thin_surface_scattering", "fog_density_scale", "fog_occlusion_quality", "scene_exposure_offset", "volume_resolution", "world_volume_distance",
             "scene_master_material", "character_master_material", "eye_master_material", "character_material_profile", "character_cel_color_mode", "character_material_profiles_dir",
-            "export_validation_policy", "character_material_preset", "character_custom_materials", "character_pbr_options", "character_material_overrides", "character_geometry_overrides", "character_geometry_mode", "character_geometry_candidate_scope", "character_soft_shadows", "character_skin_scattering", "character_skin_material", "character_skin_color_version", "character_skin_tone", "character_hosiery_material", "character_subdivision_enabled",
+            "export_validation_policy", "character_material_preset", "character_custom_materials", "character_pbr_options", "character_realistic", "character_material_overrides", "character_geometry_overrides", "character_geometry_mode", "character_geometry_candidate_scope", "character_soft_shadows", "character_skin_scattering", "character_skin_material", "character_skin_color_version", "character_skin_tone", "character_hosiery_material", "character_subdivision_enabled",
             "use_scene_master_material", "bake_resolution", "material_bake_fallback", "material_complex_strategy", "material_conversion_timeout",
             "usd_payload_triangle_budget", "scene_import_profile", "optimize_usd_scatter", "exact_collision", "collision_min_scene_ratio", "content_root",
         }
         self.apply_settings({key: defaults[key] for key in keys})
         W.QMessageBox.information(self,"参数","参数已恢复为默认设置。素材和软件路径未更改。")
 
+    def invalidate_preflight(self, *_):
+        if hasattr(self, 'check_summary') and not getattr(self,'_loading_motion_inputs',False):
+            self.check_summary.setToolTip('')
+            self.check_summary.setText('素材已更改    ·    请重新预检')
+            self._update_main_start_button_state()
+
     def preflight(self):
+        if self.workers or self.main_flow_locked:
+            return
         try:
-            current = self.settings()
-            mode = 'character' if current.model else 'scene' if current.scene else 'camera'
-            info = self.flow_settings(mode).validate()
-            self.log.appendPlainText(json.dumps(info,ensure_ascii=False,indent=2))
-            W.QMessageBox.information(self,"素材预检","文件与轨道预检通过。插件与导出能力将在对应软件中继续检查。")
+            snapshot = copy.deepcopy(self.flow_settings('auto'))
         except Exception as exc:
-            self.error(exc)
+            self.check_summary.setText(str(exc))
+            return
+        self.check_summary.setText('正在检查文件和轨道…')
+        def finished(items):
+            try:
+                current = self.flow_settings('auto')
+            except ValueError:
+                current = None
+            if current != snapshot:
+                self.invalidate_preflight()
+                return
+            lines = []
+            for label,ok,detail in items:
+                if not ok:
+                    lines.append('× '+label+'  '+str(detail))
+                    continue
+                line = '✓ '+label+'  通过'
+                info = detail.get('realistic') if isinstance(detail,dict) else None
+                if info:
+                    line += f" · 写实 {info['matched']} 槽"
+                    if info['review']:
+                        line += f" · {len(info['review'])} 槽待复核"
+                lines.append(line)
+            self.check_summary.setText('    ·    '.join(lines))
+            self.check_summary.setToolTip('\n'.join(lines))
+            self.log.appendPlainText(json.dumps(items,ensure_ascii=False,indent=2))
+        self.execute(lambda:desktop_flow.preflight(snapshot),finished)
 
     def save_preset(self):
         path,_ = W.QFileDialog.getSaveFileName(self,"保存配置","mmd-preset.json","JSON (*.json)")
         if path:
-            atomic_json(path, {**asdict(self.settings()), 'multi_character_mode': self.multi_character_button.isChecked()})
+            try:
+                atomic_json(path, {**asdict(self.settings()), 'multi_character_mode': self.multi_character_button.isChecked()})
+            except (OSError,TypeError,ValueError) as exc:
+                self.error(f'无法保存配置，请检查目标文件。{exc}')
 
     def load_preset(self):
         path,_ = W.QFileDialog.getOpenFileName(self,"载入配置","","JSON (*.json)")
@@ -2403,38 +2730,122 @@ class Window(W.QMainWindow):
         for w in self.inputs.values():
             w.setEnabled(not value)
         self.character_table.setEnabled(not value)
-        self.inputs["project"].setEnabled(True)
+        self.inputs["project"].setEnabled(not value or (not self.controller_transition and
+                (not self.controller.job or not self.controller.job.data['settings'].get('project'))))
+        self.update_character_material_profile()
         self.inputs['exact_collision'].setEnabled(not value and self.inputs['scene_import_profile'].currentData() != 'render_optimized')
         self._update_main_start_button_state()
         self.resume_button.setEnabled(not value)
         # Disable the containing pages' action buttons too: preset loads and scan
         # callbacks must not change the visibly selected software during a task.
-        for page_index in (self.files_tab_index,self.parameters_tab_index,self.character_settings_tab_index):
+        for page_index in (self.files_tab_index,self.parameters_tab_index,self.character_settings_tab_index,
+                           self.environment_tab_index):
             for button in self.tabs.widget(page_index).findChildren(W.QPushButton):
-                button.setEnabled(not value or button.property('input_key')=='project' or bool(button.property('connection_action')))
+                button.setEnabled(not value or button is self.connect_button or
+                                  button.property('input_key')=='project' and self.inputs['project'].isEnabled())
         self.update_scene_actions()
 
     def _update_main_start_button_state(self, index=None):
         if not hasattr(self, "start_button"):
             return
-        # 独立工具页不参与“开始流程”：CameraCutAuto 需要先 Probe，
-        # PhysicsBakeFix 只处理 PMX 文件本身，MMM 页只做环境准备。
-        standalone = {self.camera_cut_tab_index, self.physics_bake_tab_index,
-                      self.mmm_tab_index}
-        enabled = (not self.main_flow_locked and not self.workers and not self.controller.processes
-                   and not self.controller.reference_busy() and self.tabs.currentIndex() not in standalone)
-        for button in (self.full_button, self.start_button, self.scene_button, self.camera_button):
-            button.setEnabled(enabled)
+        standalone = self.tabs.currentIndex() in (self.camera_cut_tab_index,self.physics_bake_tab_index,self.mmm_tab_index)
+        busy = bool(self.workers) or bool(self.controller.processes)
+        try:
+            busy = busy or self.controller.reference_busy()
+        except (OSError,ValueError,TypeError,KeyError):
+            busy = True
+        state = self.last_state[1] if self.last_state else None
+        op = desktop_flow.operation(locked=self.main_flow_locked,camera_stage=self.camera_cut_stage,
+            transition=self.controller_transition,working=busy,
+            stopping=self.controller.stop_started is not None or self.controller.camera_stopping,state=state)
+        running,camera,busy = op.running,op.camera,op.busy
+        locked = running or self.controller_transition
+        self.task_phase.setVisible(running)
+        self.task_phase.setText(op.phase)
+        self.footer_progress.setVisible(running)
+        self.footer_progress.setRange(0,0 if camera or self.controller_transition else self.progress.maximum())
+        self.footer_progress.setValue(self.progress.value() if self.footer_progress.maximum() else 0)
+        if hasattr(self,'action_bar'):
+            self.action_bar.setVisible(not standalone or running)
+        cfg = self.settings()
+        rows = [dict(model=cfg.model,motion=cfg.motion,lipsync=cfg.lipsync,
+                     supplementary_motions=cfg.supplementary_motions), *cfg.additional_characters]
+        active = [r for r in rows if any(r.values())]
+        scope = ([f'{len(active)} 个角色'] if active else []) + (['场景'] if cfg.scene else []) + (['镜头'] if cfg.camera else [])
+        missing = next((i for i,r in enumerate(rows,1) if any(r.values()) and not r.get('model')),None)
+        loose = next((i for i,r in enumerate(rows,1) if not r.get('motion') and
+                      (r.get('lipsync') or r.get('supplementary_motions'))),None)
+        incomplete = (f'角色 {missing} 缺少 PMX 模型' if missing else
+                      f'角色 {loose} 的补充动作需要主动作 VMD' if loose and cfg.character_backend!='mmd2unreal' else '')
+        only = sum(bool(r.get('model')) and not any(r.get(k) for k in
+                   ('motion','lipsync','supplementary_motions')) for r in active)
+        if only:
+            scope[0] += '（仅模型）' if only == len(active) else f'（其中 {only} 个仅模型）'
+        hints = (incomplete or ('请先选择角色、场景或镜头' if not scope else ''),
+                 incomplete or ('请选择角色 PMX 模型' if not active else ''),
+                 '' if cfg.scene else '请选择 Blender 场景', '' if cfg.camera else '请选择镜头 VMD')
+        for button,hint in zip((self.full_button,self.start_button,self.scene_button,self.camera_button),hints):
+            button.setVisible(not standalone and not running)
+            button.setEnabled(not standalone and not busy)
+            button.setToolTip('当前操作结束后可用' if busy else hint or '按当前设置新建独立任务')
+        if running and self.started_at is None:
+            self.started_at = time.monotonic()
+        if not running:
+            self.started_at = None
+        if running:
+            elapsed = int(time.monotonic()-self.started_at)
+            label = f'{elapsed//60:02}:{elapsed%60:02}    ' + self.status.text().splitlines()[0] if self.status.text() else '处理中'
+        else:
+            label = ('本次导入    ' + '    ·    '.join(scope) if scope else '选择素材后开始导入')
+            if incomplete:
+                label += '    ·    ' + incomplete
+            if self.multi_character_button.isChecked() and self.character_table.rowCount()>len(active):
+                label += '    ·    空行将忽略'
+        self.scope_summary.setText(self.scope_summary.fontMetrics().elidedText(label,C.Qt.ElideRight,max(300,self.width()-500)))
+        self.scope_summary.setToolTip(label)
+        self.stop_button.setVisible(running and not self.controller_transition)
+        self.stop_button.setEnabled(not self.pending_stop and not self.controller.camera_stopping and self.controller.stop_started is None)
+        self.stop_button.setText('停止镜头操作' if camera else '停止任务')
+        if not self.controller.stop_started:
+            self.force_button.hide()
+        for button in (self.material_preset_save_button,self.material_preset_apply_button,self.material_preset_undo_button):
+            button.setEnabled(not busy)
+        self.camera_cut_start_button.setEnabled(not busy)
+        can_connect = not self.main_flow_locked or state in (None,'awaiting_project','awaiting_ue',
+                'ue_bridge_wait','ue_process_unknown','ue_wait_restart','ue_wait_save')
+        self.connect_button.setEnabled(can_connect and not self.controller_transition and not camera and
+                                      self.controller.stop_started is None and not self.workers)
+        self.preflight_button.setEnabled(not busy)
+        self.install_button.setEnabled(not busy)
+        self.resume_button.setEnabled(not busy)
+        if camera:
+            self.inputs['project'].setEnabled(False)
+        elif not self.main_flow_locked:
+            self.inputs['project'].setEnabled(True)
+        self.project_nav.setEnabled(self.inputs['project'].isEnabled() and not self.controller_transition)
+        for button in self.tabs.widget(self.environment_tab_index).findChildren(W.QPushButton):
+            if button.property('input_key')=='project':
+                button.setEnabled(self.project_nav.isEnabled())
+        self.load_config_button.setEnabled(not busy)
+        self.tabs.widget(self.mmm_tab_index).setEnabled(not locked)
+        self.tabs.widget(self.physics_bake_tab_index).setEnabled(not locked)
 
     def flow_settings(self, mode):
-        settings = self.settings()
+        from .orchestration import scope_inputs
+        settings = copy.deepcopy(self.settings())
+        if mode in ('auto','character') and settings.additional_characters and not any(
+                (settings.model,settings.motion,settings.lipsync,settings.supplementary_motions)):
+            first,*remaining = settings.additional_characters
+            settings = replace(settings, model=first.get('model',''), motion=first.get('motion',''),
+                               lipsync=first.get('lipsync',''), supplementary_motions=first.get('supplementary_motions',[]),
+                               additional_characters=remaining)
         from .character_geometry import supported
         if self.geometry_requires_choice and mode in ('character','auto') and supported(asdict(settings)):
             raise ValueError('旧局部细分配置与新方案范围不同，请明确选择角色几何处理方案')
         if settings.character_backend != 'fbx_legacy':
             settings = replace(settings, working_blend='')
         if mode == 'auto':
-            if not any((settings.model, settings.scene, settings.camera)):
+            if not any((settings.model, settings.scene, settings.camera, settings.motion, settings.lipsync, settings.supplementary_motions, settings.additional_characters)):
                 raise ValueError('全流程至少需要角色、场景或镜头的一项输入')
             if settings.blender and settings.character_backend != 'mmd2unreal':
                 from .discovery import blender_supported, preferred_blender
@@ -2449,15 +2860,18 @@ class Window(W.QMainWindow):
                 return replace(settings, flow=mode, blender=scene_blender, character_blender=character_blender, unattended=True)
             return replace(settings, flow=mode, unattended=True)
         if mode == 'character':
-            return replace(settings, flow=mode, scene='', camera='')
+            return scope_inputs(replace(settings, flow=mode, scene='', camera=''))
         if mode in ('scene', 'camera'):
-            return replace(settings, flow=mode, character_backend='fbx_legacy', model='', motion='', lipsync='',
+            return scope_inputs(replace(settings, flow=mode, character_backend='fbx_legacy', model='', motion='', lipsync='',
                            supplementary_motions=[], additional_characters=[],
                            camera='' if mode == 'scene' else settings.camera,
-                           scene=settings.scene if mode == 'scene' else '', working_blend='')
+                           scene=settings.scene if mode == 'scene' else '', working_blend=''))
         raise ValueError('未知导入流程')
 
     def start(self, mode="character"):
+        if (self.workers or self.main_flow_locked or self.controller_transition or self.poll_worker
+                or self.camera_cut_stage not in (None,'stopped','failed','complete')):
+            return
         try:
             settings = self.flow_settings(mode)
             from .character_geometry import supported
@@ -2466,13 +2880,48 @@ class Window(W.QMainWindow):
             if (mode == "character" and settings.character_backend == "fbx_legacy" and settings.model and settings.motion
                     and settings.mmdbridge_path and settings.character_output_dir):
                 raise ValueError("当前选择旧 Blender / FBX 通路，不会启动 MMD 或烘焙物理。请在角色设置页选择 MMDBridge Mode 1。")
-            from .orchestration import enabled as composite_enabled
-            if not composite_enabled(settings):
-                settings.validate()
-            if mode in ('character','auto') and settings.character_backend == 'mmdbridge_fbx':
-                settings = self.review_missing_character_textures(settings)
-                if settings is None:return
-            self.controller.start(settings)
+            self.controller_transition = True
+            self.last_state = None
+            self.status.setText('正在校验素材…')
+            self.lock(True)
+            def prepare():
+                from .orchestration import enabled as composite_enabled
+                if not composite_enabled(settings):
+                    settings.validate()
+                if mode in ('character','auto') and settings.character_backend == 'mmdbridge_fbx':
+                    return desktop_flow.inspect_textures(settings)
+                return []
+            def checked(reviews):
+                current = self.review_missing_character_textures(settings,reviews) if reviews else settings
+                if current is None:
+                    return
+                def launch():
+                    try:
+                        self.controller.start(current)
+                    except Exception as error:
+                        return (error,)
+                    return ()
+                self.execute(launch,lambda result:self.started(current,result),cleanup=release)
+            def release():
+                if self.controller_transition and not self.workers:
+                    self.controller_transition = False
+                    self.lock(False)
+            self.execute(prepare,checked,cleanup=release)
+        except Exception as exc:
+            self.controller_transition = False
+            self.lock(False)
+            self.error(exc)
+
+    def started(self, settings, result):
+        self.controller_transition = False
+        mode = settings.flow
+        try:
+            if result:
+                self.lock(False)
+                raise result[0]
+            self.last_state = None
+            self.project_prompted.clear()
+            self.status.setText('正在启动任务…')
             self.job_event_offset = 0
             self.vram_wait_prompted = False
             self.lock(True)
@@ -2503,25 +2952,12 @@ class Window(W.QMainWindow):
         except Exception as exc:
             self.error(exc)
 
-    def review_missing_character_textures(self, settings):
-        from .character_texture_review import missing_sources
-        from .character_pbr import inspect_model
+    def review_missing_character_textures(self, settings, reviews=None):
         from .character_pbr_dialog import CharacterPBRDialog
-        from .character_custom_materials import uses_custom_editor, inspect_model as inspect_custom, plan as custom_plan
-        models=list(dict.fromkeys([settings.model]+[row.get('model','') for row in settings.additional_characters]))
-        for model in models:
-            if not model or not Path(model).is_file():continue
-            if uses_custom_editor(asdict(settings)):
-                try:
-                    snapshot = inspect_custom(model)
-                except (ValueError, OSError):
-                    continue
-                try:
-                    for row in snapshot['materials']:
-                        custom_plan(asdict(settings), row)
-                    continue
-                except ValueError:
-                    pass
+        if reviews is None:
+            reviews = desktop_flow.inspect_textures(settings)
+        for model, snapshot, missing in reviews:
+            if missing is None:
                 dialog = CharacterPBRDialog(snapshot, asdict(settings), self)
                 if dialog.exec() != W.QDialog.DialogCode.Accepted:
                     self.log.appendPlainText('已取消自选母材质映射；尚未创建转换任务')
@@ -2530,10 +2966,7 @@ class Window(W.QMainWindow):
                 settings = replace(settings, character_custom_materials=dialog.custom_materials)
                 self.remember_character_rows()
                 continue
-            try:missing=missing_sources(model,asdict(settings))
-            except (ValueError,OSError):continue  # The owning module validates invalid PMX inputs.
-            if not missing:continue
-            dialog=CharacterPBRDialog(inspect_model(model,asdict(settings)),asdict(settings),self,missing_textures=missing)
+            dialog=CharacterPBRDialog(snapshot,asdict(settings),self,missing_textures=missing)
             if dialog.exec()!=W.QDialog.DialogCode.Accepted:
                 self.log.appendPlainText('已取消缺图补选；尚未创建转换任务')
                 return None
@@ -2547,6 +2980,8 @@ class Window(W.QMainWindow):
         return settings
 
     def start_camera_cut(self):
+        if self.main_flow_locked or self.workers or self.controller_transition:
+            return
         if self.controller.camera_cut_session is not None and self.camera_cut_stage not in (None, "complete", "failed", "stopped"):
             self.error("Frame Rate Upgrade 已经在运行中")
             return
@@ -2580,6 +3015,8 @@ class Window(W.QMainWindow):
             self.frame_upgrade_original_fps.setEnabled(False)
             self.frame_upgrade_target_fps.setEnabled(False)
             self.camera_cut_stage = "probe"
+            self.last_camera_cut_state = None
+            self.update_scene_actions()
             self.camera_cut_log_offsets = {}
             self.camera_cut_detect_frames = []
             self._set_camera_cut_frame_list([], update_detect=True)
@@ -2736,18 +3173,42 @@ class Window(W.QMainWindow):
             self.frame_upgrade_target_fps.setEnabled(True)
 
     def stop(self):
+        if self.poll_worker:
+            self.pending_stop = True
+            self.stop_button.setEnabled(False)
+            return
         try:
             self.controller.stop()
+            if self.controller.camera_cut_session is not None:
+                self.poll_camera_cut()
+            if self.controller.stop_started is None and not self.controller.camera_active():
+                self.lock(False)
+            elif self.controller.stop_started is not None:
+                self.status.setText('已请求安全停止，等待进程退出和回执…')
+            self.update_scene_actions()
         except Exception as exc:
             self.error(exc)
+
+    def confirm_force_stop(self):
+        if self.controller_transition or self.poll_worker or self.controller.stop_started is None:
             return
-        if self.controller.camera_cut_session is not None and self.camera_cut_stage not in (None, "complete", "failed", "stopped"):
-            self.controller.stop_camera_cut()
-            self.camera_cut_stage = "stopped"
-            self.camera_cut_bake_button.setEnabled(False)
-            self.frame_upgrade_original_fps.setEnabled(True)
-            self.frame_upgrade_target_fps.setEnabled(True)
-        self.lock(False)
+        self.controller_transition = True
+        self.force_button.setEnabled(False)
+        confirming = True
+        def release():
+            self.controller_transition = False
+            self.force_button.setEnabled(True)
+        def confirm(target):
+            nonlocal confirming
+            if not target:
+                raise ValueError('没有可核实归属的活动进程，请继续等待停止回执。')
+            folder, _, _, pid, exe, _ = target
+            message = f'任务 {folder}\n进程 {exe}  (PID {pid})\n强制结束可能丢失未保存的编辑。确认结束这个进程？'
+            if W.QMessageBox.warning(self,'强制结束',message,W.QMessageBox.Yes|W.QMessageBox.No,
+                                     W.QMessageBox.No) == W.QMessageBox.Yes:
+                self.execute(lambda:self.controller.force_stop(target),lambda _:None,cleanup=release)
+                confirming = False
+        self.execute(self.controller.force_target,confirm,cleanup=lambda:release() if confirming else None)
 
     def reopen(self):
         if self.controller.job:
@@ -2770,6 +3231,12 @@ class Window(W.QMainWindow):
             self.error('尚无任务目录')
 
     def report(self):
+        try:
+            self._show_report()
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            self.error(f'无法读取任务报告，请检查任务目录中的 JSON 文件。{exc}')
+
+    def _show_report(self):
         if self.controller.job:
             path = self.controller.job.folder/"ue_report.json"
             if path.exists():
@@ -2786,25 +3253,49 @@ class Window(W.QMainWindow):
         else:
             self.error('尚无任务报告')
 
+    def project_operation(self, work, finished):
+        if self.controller_transition or self.poll_worker or self.workers:
+            return
+        was_locked = self.main_flow_locked
+        self.controller_transition = True
+        self.lock(True)
+        def release():
+            self.controller_transition = False
+            self.lock(was_locked)
+        self.execute(work,finished,cleanup=release)
+
     def install(self):
-        try:
-            path = self.inputs["project"].text().strip()
-            install_ue_bridge(path,self.controller.home,self.settings().unreal,character_settings=asdict(self.settings()))
+        if self.main_flow_locked or self.controller.camera_active():
+            return
+        path = self.inputs["project"].text().strip()
+        settings = asdict(self.settings())
+        home = self.controller.home
+        def deploy():
+            install_ue_bridge(path,home,settings['unreal'],character_settings=settings)
+            return any(p.get('Name') == 'MMDBridgeViewport' and p.get('Enabled')
+                       for p in read_json(path).get('Plugins', []))
+        def installed(viewport):
             self.update_bridge_status()
             message = "已安装到该项目的 Plugins/MMDBridge。请保存当前 UE 内容并重启编辑器，然后点击连接所选项目。"
-            if not any(p.get('Name') == 'MMDBridgeViewport' and p.get('Enabled')
-                       for p in read_json(path).get('Plugins', [])):
+            if not viewport:
                 message += "\n视口接口尚未安装或与 UE 不匹配；自动切换 PT 雾和所选玻璃几何分析需要先按 docs/INSTALL_WINDOWS.md 编译本项目小插件，再安装桥接。"
             W.QMessageBox.information(self,"插件已安装",message)
-        except Exception as exc:
-            self.error(exc)
+        self.project_operation(deploy,installed)
 
     def connect(self):
-        try:
-            self.controller.connect(self.inputs["project"].text().strip())
+        project = self.inputs["project"].text().strip()
+        bind_job = self.main_flow_locked
+        def check():
+            if not Path(project).is_file() or Path(project).suffix.lower() != '.uproject':
+                raise ValueError('请选择有效的 .uproject')
+            if bind_job:
+                return self.controller.connect(project)
+            return bridge_status(project,self.controller.home)
+        def connected(info):
+            if info:
+                self.log.appendPlainText('UE 连接检查  ' + info['label'])
             self.update_bridge_status()
-        except Exception as exc:
-            self.error(exc)
+        self.project_operation(check,connected)
 
     def task_dialog_folder(self):
         if self.controller.job:
@@ -2812,18 +3303,35 @@ class Window(W.QMainWindow):
         return self.inputs['character_output_dir'].text().strip() or str(desktop_folder())
 
     def resume(self):
+        if self.workers or self.main_flow_locked or self.poll_worker or self.controller_transition:
+            return
         path,_ = W.QFileDialog.getOpenFileName(self,"选择任务 job.json",self.task_dialog_folder(),"Job (job.json)")
-        if path:
-            try:
-                self.controller.resume(Path(path).parent)
+        if not path:
+            return
+        try:
+            folder = Path(path).parent
+            self.validate_settings_data(read_json(folder/'job.json')['settings'])
+            self.controller_transition = True
+            self.status.setText('正在核实任务来源和检查点…')
+            self.lock(True)
+            def restored(_):
+                self.apply_settings(self.controller.job.data["settings"], existing_job=True)
+                self.tabs.setCurrentIndex(self.task_tab_index)
                 self.last_state = None
-                events = self.controller.job.folder / "events.jsonl"
+                events = folder / "events.jsonl"
                 self.job_event_offset = events.stat().st_size if events.exists() else 0
                 self.vram_wait_prompted = False
-                self.apply_settings(self.controller.job.data["settings"], existing_job=True)
+                self.controller_transition = False
                 self.lock(True)
-            except Exception as exc:
-                self.error(exc)
+            def release():
+                if self.controller_transition:
+                    self.controller_transition = False
+                    self.lock(False)
+            self.execute(lambda:self.controller.resume(folder),restored,cleanup=release)
+        except Exception as exc:
+            self.controller_transition = False
+            self.lock(False)
+            self.error(exc)
 
     def update_module_status(self, status):
         job = self.controller.job
@@ -2861,10 +3369,63 @@ class Window(W.QMainWindow):
         if folder and Path(folder).is_dir():
             self.reveal(Path(folder))
 
-    def poll(self):
+    def poll_error(self, exc):
+        message = f'读取任务状态异常，保留当前操作。{exc}'
+        if message != self.last_poll_error:
+            self.last_poll_error = message
+            self.log.appendPlainText(message)
+        self.status.setText(message)
+
+    def timer_poll(self):
+        if self.controller_transition or self.poll_worker or self.geometry_dialog_open or self.discovering_projects:
+            return
+        if not self.main_flow_locked and not self.controller.processes:
+            if not self.controller.job or self.last_state or self.camera_cut_stage not in (None, 'complete','failed','stopped'):
+                try:
+                    self.update_bridge_status()
+                    self.poll_camera_cut()
+                    self.update_scene_actions()
+                except Exception as exc:
+                    self.poll_error(exc)
+            else:
+                # Reading a previous result must not launch, retry or mutate that job.
+                try:
+                    path = self.controller.job.folder/'status.json'
+                    self.poll(read_json(path) if path.is_file() else {})
+                except Exception as exc:
+                    self.poll_error(exc)
+            return
+        worker = self.poll_worker = Worker(self.controller.poll)
+        worker.finished.connect(self.finish_poll, C.Qt.QueuedConnection)
+        worker.start()
+
+    @C.Slot()
+    def finish_poll(self):
+        worker,self.poll_worker = self.poll_worker,None
+        worker.deleteLater()
+        if self.pending_stop:
+            self.pending_stop = False
+            self.stop()
+            return
+        if isinstance(worker.value, Exception):
+            self.poll_error(worker.value)
+        else:
+            self.poll(worker.value)
+
+    def poll(self, status=None):
+        if self.controller_transition:
+            return
         try:
             self.update_bridge_status()
-            status = self.controller.poll()
+            if status is None:
+                status = self.controller.poll()
+            if not isinstance(status,dict) or not isinstance(status.get('message',''),str):
+                raise ValueError('任务状态格式无效')
+            if (status.get('state') in TERMINAL and self.controller.processes
+                    and self.main_flow_locked):
+                status = dict(state='finishing',message='已收到结果，正在等待子进程退出…')
+            self.force_button.setVisible(bool(status.get('force_available')))
+
             self.update_module_status(status)
             if status.get('state') == 'awaiting_geometry_selection' and not self.geometry_dialog_open:
                 from .character_geometry_dialog import GeometrySelectionDialog
@@ -2884,9 +3445,9 @@ class Window(W.QMainWindow):
             if self.controller.job:
                 events = self.controller.job.folder / "events.jsonl"
                 if events.exists():
-                    with events.open("r", encoding="utf-8") as stream:
-                        stream.seek(self.job_event_offset)
-                        while True:
+                    with events.open("r", encoding="utf-8", errors="replace") as stream:
+                        stream.seek(self.job_event_offset if self.job_event_offset <= events.stat().st_size else 0)
+                        for _ in range(500):
                             position = stream.tell()
                             line = stream.readline()
                             if not line:
@@ -2894,16 +3455,23 @@ class Window(W.QMainWindow):
                             try:
                                 entry = json.loads(line)
                             except json.JSONDecodeError:
+                                if line.endswith('\n'):
+                                    self.log.appendPlainText('已跳过一行损坏的事件记录')
+                                    continue
                                 stream.seek(position)
                                 break
+                            if not isinstance(entry,dict) or not {'state','message'} <= entry.keys():
+                                continue
                             self.log.appendPlainText(f"[{entry['state']}] {entry['message']}")
                         self.job_event_offset = stream.tell()
-            signature = (status.get("state"),status.get("message"))
+            signature = (str(self.controller.job.folder) if self.controller.job else '', status.get("state"),
+                         status.get("message"),status.get('progress'),status.get('updated'))
             if signature != self.last_state:
                 self.last_state = signature
+                self.last_poll_error = None
                 self.status.setText(status.get("message","就绪"))
                 if status:
-                    match=re.search(r'(\d+)/(\d+)',status['message'])
+                    match=re.search(r'(\d+)/(\d+)',status.get('message',''))
                     if status.get('state') == 'background_render':
                         self.progress.setRange(0, 1000)
                         self.progress.setValue(round(status.get('progress', 0) * 1000))
@@ -2912,7 +3480,7 @@ class Window(W.QMainWindow):
                         self.progress.setValue(int(match[1]))
                     else:
                         self.progress.setRange(0,0)
-                if status.get("state") in ("failed","complete","stopped","needs_review","cancelled","upstream_blocked"):
+                if status.get('state') in TERMINAL:
                     self.progress.setRange(0,1)
                     self.progress.setValue(1 if status['state']=='complete' else 0)
                     self.lock(False)
@@ -2928,10 +3496,14 @@ class Window(W.QMainWindow):
                     notice.show()
                 elif status.get("state") not in ("ue_wait_vram","awaiting_ue"):
                     self.vram_wait_prompted = False
-            if status.get("state") == "awaiting_project" and not self.discovering_projects:
+            if (self.main_flow_locked and status.get("state") == "awaiting_project" and not self.discovering_projects and
+                    time.monotonic()>=self.next_discovery):
+                self.next_discovery = time.monotonic()+8
                 self.discovering_projects = True
+                waiting_job = self.controller.job
                 def found(records):
-                    self.discovering_projects = False
+                    if self.controller.job is not waiting_job or self.controller.stopped:
+                        return
                     fresh = [r for r in records if r["path"] not in self.project_prompted]
                     if fresh:
                         choices = [r["path"] for r in fresh]
@@ -2939,18 +3511,23 @@ class Window(W.QMainWindow):
                         self.project_prompted.update(choices)
                         if ok:
                             self.inputs["project"].setText(chosen)
-                            self.controller.connect(chosen)
-                self.execute(running_projects,found)
+                            self.connect()
+                self.execute(running_projects,found,cleanup=lambda:setattr(self,'discovering_projects',False),
+                             on_error=self.poll_error)
             self.poll_camera_cut()
             self.update_scene_actions()
         except Exception as exc:
-            self.log.appendPlainText(str(exc))
+            self.poll_error(exc)
 
     def closeEvent(self,event):
         self.stop_material_analysis()
+        if self.poll_worker or self.controller.stop_started is not None or self.controller.camera_stopping:
+            event.ignore()
+            self.status.setText('等待任务停止回执后再关闭')
+            return
         if self.workers:
             event.ignore()
-            self.status.setText("正在完成软件探测，请稍后关闭")
+            self.status.setText('正在完成后台操作，请稍后关闭')
         else:
             if self.controller.standalone_render and self.controller.standalone_render.get('active'):
                 try:
@@ -2959,19 +3536,18 @@ class Window(W.QMainWindow):
                     event.ignore()
                     self.error(exc)
                     return
-            job = self.controller.job
-            if job and job.data["settings"].get("character_backend") == "mmdbridge_fbx":
-                status = read_json(job.folder / "status.json")
-                if status.get("state") not in ("complete", "needs_review", "failed", "stopped", "cancelled"):
+            if self.controller.camera_active() or self.main_flow_locked and self.controller.job:
+                try:
                     self.controller.stop()
-                active_controller = (self.controller.orchestrator.child
-                    if self.controller.orchestrator and self.controller.orchestrator.child else self.controller)
-                if ((active_controller.bake_thread and active_controller.bake_thread.is_alive()) or
-                        (active_controller.geometry_thread and active_controller.geometry_thread.is_alive())):
+                except Exception as exc:
+                    self.poll_error(exc)
                     event.ignore()
-                    self.status.setText("正在停止本任务 MMD 进程，请稍后")
-                    C.QTimer.singleShot(500, self.close)
                     return
+                if self.controller.stop_started is not None or self.controller.camera_stopping:
+                    self.update_scene_actions()
+                    event.ignore()
+                    return
+            self.timer.stop()
             event.accept()
 
 
@@ -2989,101 +3565,10 @@ def configure_app(app):
     for name in ('msyh.ttc','segoeui.ttf'):
         path = Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'/name
         G.QFontDatabase.addApplicationFont(str(path))
-    app.setStyle("Fusion")
-    palette = app.palette()
-    for role,color in ((G.QPalette.Window,'#202124'),(G.QPalette.Base,'#292a2f'),
-                       (G.QPalette.Button,'#303136'),(G.QPalette.WindowText,'#eeeef0'),
-                       (G.QPalette.Text,'#eeeef0'),(G.QPalette.ButtonText,'#eeeef0'),
-                       (G.QPalette.Highlight,'#e0e1e6'),(G.QPalette.HighlightedText,'#26272c'),
-                       (G.QPalette.AlternateBase,'#25262a'),(G.QPalette.ToolTipBase,'#303136'),
-                       (G.QPalette.ToolTipText,'#eeeef0'),(G.QPalette.PlaceholderText,'#a0a3ad'),
-                       (G.QPalette.Link,'#c5c8d2'),(G.QPalette.Light,'#53565f'),
-                       (G.QPalette.Mid,'#42444b'),(G.QPalette.Dark,'#202124')):
-        palette.setColor(role,G.QColor(color))
-    for role in (G.QPalette.WindowText,G.QPalette.Text,G.QPalette.ButtonText):
-        palette.setColor(G.QPalette.Disabled,role,G.QColor('#858891'))
-    app.setPalette(palette)
-    app.setStyleSheet("""
-        QWidget { background:#202124; color:#eeeef0; font-family:'Microsoft YaHei UI'; font-size:13px; }
-        QWidget#appShell,QWidget#appHeader { background:#28292d; }
-        QLabel#appBrand { background:transparent; font-size:22px; font-weight:600; }
-        QWidget#operationArea { background:#202124; border:1px solid #3d3f46; border-radius:18px; }
-        QWidget#operationActions { background:#202124; }
-        QWidget:disabled { color:#858891; }
-        QDialog,QMessageBox,QFileDialog,QInputDialog { background:#202124; }
-        QToolTip,QLabel#appTooltip { background:#303136; color:#eeeef0; border:1px solid #53565f; border-radius:10px; padding:10px 14px; }
-        QLabel#pageTitle { font-size:20px; font-weight:600; padding-bottom:10px; }
-        QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit { background:#292a2f; border:1px solid #42444b; padding:8px; border-radius:6px; selection-background-color:#e0e1e6; selection-color:#26272c; }
-        QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QDoubleSpinBox:focus,QPlainTextEdit:focus { border-color:#e0e1e6; }
-        QComboBox { padding-right:32px; }
-        QComboBox::drop-down { subcontrol-origin:border; subcontrol-position:top right; width:28px; border:0; }
-        QComboBox::down-arrow { image:url("__ASSETS__/chevron-down.svg"); width:12px; height:8px; }
-        QComboBox QAbstractItemView { background:#292a2f; color:#eeeef0; border:1px solid #53565f; border-radius:8px; padding:6px; outline:0; selection-background-color:#444750; selection-color:#ffffff; }
-        QComboBox QAbstractItemView::item { min-height:32px; padding:4px 12px; border-radius:4px; }
-        QComboBox QAbstractItemView::item:hover { background:#373940; }
-        QComboBox QAbstractItemView::item:selected { background:#444750; color:#ffffff; }
-        QSpinBox,QDoubleSpinBox { padding-right:24px; }
-        QSpinBox::up-button,QDoubleSpinBox::up-button { subcontrol-origin:border; subcontrol-position:top right; width:22px; border-left:1px solid #42444b; }
-        QSpinBox::down-button,QDoubleSpinBox::down-button { subcontrol-origin:border; subcontrol-position:bottom right; width:22px; border-left:1px solid #42444b; }
-        QSpinBox::up-arrow,QDoubleSpinBox::up-arrow { image:url("__ASSETS__/chevron-up.svg"); width:12px; height:8px; }
-        QSpinBox::down-arrow,QDoubleSpinBox::down-arrow { image:url("__ASSETS__/chevron-down.svg"); width:12px; height:8px; }
-        QPushButton { background:#303136; border:1px solid #494b53; border-radius:6px; padding:8px 14px; }
-        QPushButton:hover { background:#3b3d44; border-color:#7e818d; }
-        QPushButton:disabled { background:#292a2f; border-color:#3d3f46; color:#858891; }
-        QPushButton:focus { border-color:#e0e1e6; }
-        QPushButton:default { background:#e0e1e6; color:#26272c; border-color:#e0e1e6; }
-        QToolButton { background:#303136; border:1px solid #42444b; border-radius:5px; padding:6px; }
-        QToolButton:hover { background:#3b3d44; border-color:#7e818d; }
-        QCheckBox,QRadioButton { spacing:8px; }
-        QCheckBox::indicator { width:16px; height:16px; border:1px solid #686b75; border-radius:4px; background:#292a2f; }
-        QCheckBox::indicator:hover { border-color:#e0e1e6; }
-        QCheckBox::indicator:checked { background:#e0e1e6; border-color:#e0e1e6; image:url("__ASSETS__/check.svg"); }
-        QCheckBox::indicator:indeterminate { background:#92959f; }
-        QCheckBox::indicator:disabled { border-color:#42444b; background:#303136; }
-        QRadioButton::indicator { width:16px; height:16px; border:1px solid #686b75; border-radius:9px; background:#292a2f; }
-        QRadioButton::indicator:checked { background:#e0e1e6; border:4px solid #53565f; width:10px; height:10px; }
-        QAbstractItemView { background:#292a2f; alternate-background-color:#25262a; border:1px solid #42444b; border-radius:6px; selection-background-color:#444750; selection-color:#ffffff; outline:0; }
-        QAbstractItemView::item { padding:6px; }
-        QAbstractItemView::item:selected { background:#444750; color:#ffffff; }
-        QAbstractItemView::item:hover { background:#373940; }
-        QHeaderView::section { background:#303136; color:#b8bac2; border:0; border-right:1px solid #42444b; border-bottom:1px solid #42444b; padding:8px; }
-        QTableCornerButton::section { background:#303136; border:1px solid #42444b; }
-        QGroupBox { border:1px solid #42444b; border-radius:6px; margin-top:12px; padding:12px; }
-        QGroupBox::title { subcontrol-origin:margin; left:12px; padding:0 5px; color:#b8bac2; }
-        QMenu { background:#292a2f; border:1px solid #53565f; border-radius:8px; padding:6px; }
-        QMenu::item { padding:8px 24px; border-radius:4px; }
-        QMenu::item:selected { background:#444750; }
-        QMenu::separator { height:1px; background:#42444b; margin:5px 8px; }
-        QProgressBar { border:1px solid #42444b; border-radius:5px; background:#292a2f; text-align:center; min-height:18px; }
-        QProgressBar::chunk { background:#70747f; border-radius:4px; }
-        QPushButton#primary { background:#e0e1e6; border-color:#e0e1e6; color:#26272c; font-weight:600; }
-        QPushButton#primary:hover { background:#f1f1f4; border-color:#f1f1f4; }
-        QPushButton#primary:disabled { background:#4c4e57; border-color:#5b5e68; color:#b8bac2; }
-        QPushButton#workflow { background:#e0e1e6; border-color:#e0e1e6; color:#26272c; font-weight:600; }
-        QPushButton#workflow:hover { background:#f1f1f4; border-color:#f1f1f4; }
-        QPushButton#workflow:disabled { background:#373940; border-color:#494b53; color:#92959e; }
-        QListWidget#navigation { background:#28292d; border:0; border-radius:0; padding:8px; outline:0; }
-        QListWidget#navigation::item { border-radius:6px; padding:6px 10px; margin:3px 0; color:#b8bac2; }
-        QListWidget#navigation::item:hover { background:#33353c; }
-        QListWidget#navigation::item:selected { background:#3e4047; color:#e0e1e6; }
-        QWidget#navigationGroup { background:#28292d; }
-        QLabel#navigationGroupTitle { background:transparent; color:#a0a3ad; font-size:12px; }
-        QFrame#navigationDivider { background:#42444b; border:0; min-height:1px; max-height:1px; }
-        QToolButton#sectionToggle { text-align:left; background:#28292d; border:1px solid #42444b; border-radius:6px; padding:10px; font-weight:600; }
-        QToolButton#sectionToggle:hover { border-color:#7e818d; }
-        QTabWidget::pane { border:0; }
-        QTabBar::tab { padding:10px 24px; background:#28292d; } QTabBar::tab:selected { background:#3e4047; }
-        QScrollArea { border:0; }
-        QScrollBar:vertical { background:transparent; width:6px; margin:0; }
-        QScrollBar::handle:vertical { background:#737782; border-radius:3px; min-height:30px; }
-        QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical { background:none; }
-        QScrollBar:horizontal { background:#202124; height:10px; margin:0; }
-        QScrollBar::handle:horizontal { background:#494b53; border-radius:4px; min-width:30px; }
-        QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal { width:0; }
-        QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal { background:none; }
-        QSplitter::handle { background:#42444b; }
-    """.replace('__ASSETS__',(resource_root()/'assets').as_posix()))
+    from .desktop_theme import install_theme
+    if not app.property('bridgeThemeInstalled'):
+        install_theme(app)
+        app.setProperty('bridgeThemeInstalled', True)
 
 
 def main():

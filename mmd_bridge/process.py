@@ -326,3 +326,58 @@ def pid_exists(pid):
         return exit_code.value == 259  # STILL_ACTIVE
     finally:
         ctypes.windll.kernel32.CloseHandle(process_handle)
+
+
+def process_exited(pid):
+    """Only a confirmed exit releases an editor's claim. Access denied is unknown."""
+    if type(pid) is not int or not 0 < pid < 2**32:
+        return False
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except (OSError,OverflowError):
+            pass
+        return False
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = w.HANDLE
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER
+    try:
+        return kernel.WaitForSingleObject(w.HANDLE(handle), 0) == 0
+    finally:
+        kernel.CloseHandle(w.HANDLE(handle))
+
+
+def verified_windows_process(pid, expected, *, birth=None, terminate=False):
+    """Use one handle for executable, creation time and optional termination."""
+    if os.name != 'nt' or not expected or not isinstance(pid, int) or pid <= 0:
+        return None
+    from ctypes import wintypes as w
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.restype = w.HANDLE
+    handle = kernel.OpenProcess(0x1000 | int(terminate), False, pid)
+    if not handle:
+        return None
+    h = w.HANDLE(handle)
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        length = w.DWORD(len(path))
+        times = [w.FILETIME() for _ in range(4)]
+        if not kernel.QueryFullProcessImageNameW(h, 0, path, ctypes.byref(length)):
+            return None
+        if Path(path.value).resolve() != Path(expected).resolve():
+            return None
+        if not kernel.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
+            return None
+        created = times[0].dwHighDateTime << 32 | times[0].dwLowDateTime
+        if birth is not None and birth != created:
+            return None
+        if terminate and (not birth or not kernel.TerminateProcess(h, 1)):
+            return None
+        return created
+    finally:
+        kernel.CloseHandle(h)

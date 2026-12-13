@@ -200,12 +200,17 @@ def test_backend_default_matches_every_fallback(tmp_path):
         Settings().character_backend
 
 
-def test_fbx_backend_requires_model_and_motion(tmp_path):
-    """FBX 通路下"只有模型"是无效任务 —— 这正是 MMD2Unreal 与它的差别。"""
-    model = tmp_path / "a.pmx"
-    model.write_bytes(b"PMX ")
-    settings = Settings(model=str(model))
-    with pytest.raises(ValueError, match="模型和动作"):
+@pytest.mark.parametrize('backend', ['fbx_legacy', 'mmdbridge_fbx'])
+def test_fbx_backend_accepts_model_without_motion_or_runtime(tmp_path, backend):
+    model = tmp_path / 'a.pmx'
+    model.write_bytes(b'PMX ')
+    blender = tmp_path / 'blender.exe'
+    blender.touch()
+    settings = Settings(flow='character', model=str(model), blender=str(blender),
+                        character_backend=backend, fps=60)
+    assert settings.validate() == {}
+    settings.lipsync = str(vmd(tmp_path/'lip.vmd', bones=1))
+    with pytest.raises(ValueError, match='主动作 VMD'):
         settings.validate()
 
 

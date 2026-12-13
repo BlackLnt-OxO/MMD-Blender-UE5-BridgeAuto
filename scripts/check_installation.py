@@ -10,6 +10,11 @@ RUNTIME_SCRIPTS = (
     'validate_blender_fbx.py', 'prepare_custom_materials.py', 'install_upstream_plugins.ps1',
 )
 RESOURCE_FILES = (
+    'mmd_bridge/bridge_protocol.py', 'mmd_bridge/task_stop.py', 'mmd_bridge/camera_contract.py',
+    'mmd_bridge/desktop_flow.py', 'mmd_bridge/desktop_theme.py', 'mmd_bridge/realistic.py',
+    *(f'assets/desk-{name}.svg' for name in (
+        'camera','check','cube','fix','folder','import','legacy','person','play','render',
+        'save','scene','settings','sliders','tasks')),
     'mmd_bridge/character_material_preset.py',
     'mmd_bridge/character_material_preset_dialog.py',
     'mmd_bridge/ue_character_material_preset.py',
@@ -35,6 +40,8 @@ RESOURCE_FILES = (
     'mmd_bridge/ue_character_nylon.py',
     'mmd_bridge/ue_character_pbr_edit.py',
     'mmd_bridge/character_pbr_dialog.py',
+    *('resources/character_materials/Character_PBR/previews/real_'+name+'.png' for name in
+      ('nylon','nylon_black','nylon_white','skin','cloth','satin','iris','leather','metal')),
     'resources/character_materials/Character_PBR/neutral_data.png',
     'resources/character_materials/Character_PBR/flat_normal.png',
     'resources/character_materials/Character_PBR/skin_normal.png',

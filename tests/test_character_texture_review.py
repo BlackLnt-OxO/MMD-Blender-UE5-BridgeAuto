@@ -89,5 +89,8 @@ def test_desktop_cancelled_missing_review_does_not_start_conversion(tmp_path,mon
     monkeypatch.setattr(window,'flow_settings',lambda mode:selected)
     calls=[];monkeypatch.setattr(window.controller,'start',lambda s:calls.append(asdict(s)))
     window.start('character')
+    while window.workers:
+        assert window.workers[0].wait(5000)
+        app.processEvents()
     assert calls==[] and '尚未创建' in window.log.toPlainText()
     window.close()

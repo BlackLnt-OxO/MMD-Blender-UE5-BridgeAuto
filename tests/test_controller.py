@@ -260,7 +260,9 @@ def test_low_vram_wait_auto_requeues_after_memory_recovers(tmp_path, monkeypatch
     c.job = job
     c.mailbox = c.home/'connections'/stable_id(str(project.resolve()).casefold())
     atomic_json(c.mailbox/'heartbeat.json', {
-        'project': str(project.resolve()), 'pid': 1, 'time': time.time(), 'engine': '5.7.4'})
+        'project': str(project.resolve()), 'pid': 1, 'time': time.time(), 'engine': '5.7.4',
+        'code_hashes':{n:controller_module.file_hash(controller_module.resource_root()/'mmd_bridge'/n)
+                       for n in controller_module.UE_CODE_MODULES}})
     c.ue_started = c.ue_requested = True
     monkeypatch.setattr(controller_module.process, 'gpu_memory_info', lambda: {
         'index': 0, 'name': 'GPU', 'shared_total_mb': 8192, 'shared_used_mb': 6500,
@@ -293,7 +295,9 @@ def test_low_vram_wait_does_not_resume_above_low_watermark(tmp_path, monkeypatch
     c.job = job
     c.mailbox = c.home/'connections'/stable_id(str(project.resolve()).casefold())
     atomic_json(c.mailbox/'heartbeat.json', {
-        'project': str(project.resolve()), 'pid': 1, 'time': time.time(), 'engine': '5.7.4'})
+        'project': str(project.resolve()), 'pid': 1, 'time': time.time(), 'engine': '5.7.4',
+        'code_hashes':{n:controller_module.file_hash(controller_module.resource_root()/'mmd_bridge'/n)
+                       for n in controller_module.UE_CODE_MODULES}})
     c.ue_started = c.ue_requested = True
     monkeypatch.setattr(controller_module.process, 'gpu_memory_info', lambda: memory)
 

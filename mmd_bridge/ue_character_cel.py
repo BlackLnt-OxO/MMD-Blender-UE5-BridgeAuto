@@ -182,7 +182,8 @@ def blueprint(m, mesh, records, animation=None, namespace=''):
                                  (defaults.filter_mesh, filters), (defaults.outline_mesh, outlines)]:
         component.set_skeletal_mesh_asset(mesh)
         component.set_editor_property('override_materials', materials)
-        component.override_animation_data(animation, True, True)
+        if animation:
+            component.override_animation_data(animation, True, True)
         component.set_simulate_physics(False)
         component.set_editor_property('component_use_fixed_skel_bounds', False)
         component.set_editor_property('consider_all_bodies_for_bounds', True)
@@ -194,7 +195,7 @@ def blueprint(m, mesh, records, animation=None, namespace=''):
     assert u.EditorAssetLibrary.save_loaded_asset(result, only_if_is_dirty=False)
     m.protect_asset(result)
     m.report.setdefault('checks', {})['character_blueprint'] = {'path': result.get_path_name(),
-        'meshes': 3, 'animation_playback': 'independent', 'color_mode': m.cfg.get('character_cel_color_mode', 'role'),
+        'meshes': 3, 'animation_playback': 'independent' if animation else 'reference_pose', 'color_mode': m.cfg.get('character_cel_color_mode', 'role'),
         'animation': animation.get_path_name() if animation else None}
     return result
 

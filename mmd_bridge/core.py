@@ -84,15 +84,20 @@ def recoverable_ue_asset_packages(root, manifest, checkpoint):
     packages = {
         root + "/Character/SK_Character",
         root + "/Character/SK_Character_Skeleton",
-        root + "/Character/AN_Motion",
         root + "/Maps/MMD_ImportScratch",
         root + "/Maps/MMD_Preview",
         root + "/Sequences/LS_MMD",
         root + "/Scene/USD_AssetCache",
     }
+    if manifest.get('model_only_version') != 1 and not manifest.get('composition'):
+        packages.add(root + "/Character/AN_Motion")
     for index, character in enumerate(manifest.get('characters', []), 1):
-        packages.update(root + f'/Characters/C_{index:04d}/' + name for name in
-                        ('SK_Character', 'SK_Character_Skeleton', 'AN_Motion'))
+        if character.get('reuse_assets'):
+            continue
+        prefix = root + f'/Characters/C_{index:04d}/'
+        packages.update(prefix + name for name in ('SK_Character', 'SK_Character_Skeleton'))
+        if character.get('model_only_version') != 1:
+            packages.add(prefix + 'AN_Motion')
     appearance=manifest.get('scene',{})
     if appearance.get('render_look'):
         packages.update(root+'/Materials/'+name for name in ('OCIO_Blender','MRQ_SourceLook','M_Environment'))
@@ -308,6 +313,7 @@ class Settings:
     character_skin_material: str = 'skin_w5_dry'
     character_skin_color_version: int = 1
     character_skin_tone: str = DEFAULT_SKIN_TONE
+    character_realistic: dict = field(default_factory=dict)
     character_hosiery_material: str = 'classic'
     character_geometry_mode: str | None = 'weld_weighted_no_hair_weld'
     character_subdivision_enabled: bool = False
@@ -351,7 +357,7 @@ class Settings:
             raise ValueError('附加角色必须是列表')
         if self.additional_characters:
             if not self.model:
-                errors.append('多角色需要先选择主角色 PMX 和动作')
+                errors.append('多角色需要先选择主角色 PMX')
             if self.flow not in ('auto', 'character') or self.character_backend != 'mmdbridge_fbx':
                 errors.append('多角色需要 MMDBridge Mode 1 的角色或全流程通路')
             for index, character in enumerate(self.additional_characters, 2):
@@ -387,8 +393,8 @@ class Settings:
         legacy = self.character_backend in ("fbx_legacy", "mmdbridge_fbx")
         if not self.model and not self.scene and not self.camera:
             errors.append("至少选择 PMX 角色、VMD 相机或 Blender 场景")
-        if legacy and bool(self.model) != bool(self.motion):
-            errors.append("角色流程必须同时选择模型和动作")
+        if legacy and not self.motion and (self.lipsync or self.supplementary_motions):
+            errors.append("使用补充动作或口型需要主动作 VMD，仅导入模型请清空补充动作")
         if not self.model and (self.motion or self.lipsync or self.supplementary_motions or (legacy and self.camera and self.flow != "camera")):
             errors.append("角色动作和口型需要 PMX 模型")
         for key in ("blender", "character_blender", "unreal", "model", "motion", "lipsync", "camera", "scene", "working_blend", "project"):
@@ -413,17 +419,18 @@ class Settings:
         if not self.blender and (self.scene or legacy):
             errors.append("请选择 Blender")
         if self.character_backend == "mmdbridge_fbx" and self.flow not in ("scene", "camera"):
-            if not self.model or not self.motion:
-                errors.append("MMDBridge FBX 流程需要 PMX 模型和动作 VMD")
+            if not self.model:
+                errors.append("MMDBridge FBX 流程需要 PMX 模型")
             if self.camera and not self.scene:
                 errors.append("新镜头通路需同时选择 Blender 场景，镜头将与场景写入同一个 USD")
-            if self.fps != 30 or self.start != 0 or self.end != 0 or self.motion_offset or self.lipsync_offset:
-                errors.append("MMDBridge Mode 1 当前要求 30fps、起点 0、自动结束帧、动作与口型偏移 0")
-            runtime = Path(self.mmdbridge_path)
-            for name in ("MikuMikuDance_CHS.exe", "d3d9.dll",
-                         "mmdbridge_scripts/mmdbridge_vmd_mode1.py"):
-                if not (runtime / name).is_file():
-                    errors.append(f"MMDBridge 目录缺少 {name}")
+            if self.motion:
+                if self.fps != 30 or self.start != 0 or self.end != 0 or self.motion_offset or self.lipsync_offset:
+                    errors.append("MMDBridge Mode 1 当前要求 30fps、起点 0、自动结束帧、动作与口型偏移 0")
+                runtime = Path(self.mmdbridge_path)
+                for name in ("MikuMikuDance_CHS.exe", "d3d9.dll",
+                             "mmdbridge_scripts/mmdbridge_vmd_mode1.py"):
+                    if not (runtime / name).is_file():
+                        errors.append(f"MMDBridge 目录缺少 {name}")
         if self.character_output_dir and not Path(self.character_output_dir).is_dir():
             errors.append("临时中转目录不存在")
         for key in ("scale", "scene_scale", "camera_scale"):
@@ -465,6 +472,7 @@ class Settings:
             errors.append('角色柔和阴影必须为布尔值')
         if self.character_skin_scattering not in ('legacy_v8', 'balanced_v1'):
             errors.append('未知角色皮肤散射预设')
+        from . import realistic
         if self.character_skin_material not in SURFACE_LIBRARY['skin']:
             errors.append('未知角色皮肤材质')
         if type(self.character_skin_color_version) is not int or self.character_skin_color_version not in (0, 1):
@@ -474,6 +482,7 @@ class Settings:
         if self.character_hosiery_material not in SURFACE_LIBRARY['hosiery']:
             errors.append('未知角色丝袜材质')
         try:
+            realistic.validate(self.character_realistic)
             validate_settings(self.character_pbr_options, self.character_material_overrides)
         except ValueError as exc:
             errors.append(str(exc))
@@ -569,6 +578,33 @@ def source_input_paths(cfg):
     return paths
 
 
+def model_only_input(cfg):
+    return (cfg.get('character_backend') in ('mmdbridge_fbx', 'fbx_legacy') and
+            bool(cfg.get('model')) and not any(cfg.get(k) for k in
+                ('motion', 'lipsync', 'supplementary_motions', 'additional_characters')))
+
+
+def model_only_job(data):
+    """Only explicitly versioned tasks can omit their animation output."""
+    if 'model_only_version' not in data:
+        return False
+    if (type(data['model_only_version']) is not int or data['model_only_version'] != 1
+            or not model_only_input(data['settings'])
+            or not data.get('inputs', {}).get('model')
+            or any(k.startswith(('motion', 'lipsync', 'supplementary_motion_')) for k in data['inputs'])):
+        raise ValueError('仅模型任务的版本或输入不一致，请重新创建任务')
+    return True
+
+
+def check_character_mode(data, manifest):
+    only = model_only_job(data)
+    if (data.get('model_only_version') != manifest.get('model_only_version') or
+            only and (manifest.get('job_id') != data['id'] or manifest.get('asset_id') != data['asset_id']
+                      or 'animation' in manifest.get('files', {}))):
+        raise ValueError('角色清单与任务的模型或动作模式不一致')
+    return only
+
+
 class Job:
     def __init__(self, folder):
         self.folder = Path(folder).resolve()
@@ -595,16 +631,18 @@ class Job:
         else:
             raise RuntimeError(f"任务目录编号已用尽: {base}")
         job = cls(folder)
-        fingerprints = {key: file_hash(path) for key, path in source_input_paths(asdict(settings)).items()}
+        cfg = asdict(settings)
+        fingerprints = {key: file_hash(path) for key, path in source_input_paths(cfg).items()}
         model_id = identifier
         atomic_json(job.path, {"schema": SCHEMA, "id": identifier, "asset_id": model_id,
-                              "settings": asdict(settings), "inputs": fingerprints, "vmds": vmds,
+                              "settings": cfg, "inputs": fingerprints, "vmds": vmds,
+                              **({"model_only_version": 1} if model_only_input(cfg) else {}),
                               "character_inputs": [{key: file_hash(value) for key, value in source_input_paths(character).items()}
                                                    for character in settings.additional_characters],
                               "created": time.time(), "resource_root": str(resource_root()),
                               **({'custom_material_binding_version': 1} if settings.model and
                                  settings.character_backend in ('mmdbridge_fbx', 'fbx_legacy')
-                                 and uses_custom_editor(asdict(settings)) else {}),
+                                 and uses_custom_editor(cfg) else {}),
                               "geometry_input_identity_version": 1})
         if settings.model and settings.character_material_preset:
             from .character_material_preset import snapshot

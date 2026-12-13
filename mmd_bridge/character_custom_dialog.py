@@ -22,6 +22,8 @@ class CustomMappingPage:
         dialog.setWindowTitle('角色 · 分析材质与自选母材质映射')
         dialog.resize(1200, 850)
         layout = W.QVBoxLayout(dialog)
+        from .desktop_theme import dialog_heading
+        dialog_heading(layout,'自选母材质映射','sliders')
         hint = W.QLabel('贴图仅在明确映射后连接；未指定时继承 UE 父材质默认。数值仅取 PMX 原始数据。自选映射与内置 PBR 设置相互独立。')
         hint.setWordWrap(True); layout.addWidget(hint)
         split = W.QSplitter(); layout.addWidget(split, 1)
@@ -33,7 +35,16 @@ class CustomMappingPage:
             self.slots.addItem(str(row['pmx_index']) + ' · ' + row['name'])
         search.textChanged.connect(lambda text: [self.slots.item(i).setHidden(text.casefold() not in self.slots.item(i).text().casefold())
                                                  for i in range(self.slots.count())])
-        right = W.QWidget(); rl = W.QVBoxLayout(right); split.addWidget(right)
+        # Keep the slot picker and confirmation buttons reachable on short screens.
+        editor = W.QScrollArea()
+        editor.setWidgetResizable(True)
+        editor.setFrameShape(W.QFrame.NoFrame)
+        split.addWidget(editor)
+        right = W.QWidget()
+        rl = W.QVBoxLayout(right)
+        editor.setWidget(right)
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(1, 1)
         form = W.QFormLayout(); rl.addLayout(form)
         self.defaults = {}
         for key, title in (('character', '本 PMX 默认父材质'), ('eye', '本 PMX 眼睛父材质')):
@@ -46,9 +57,13 @@ class CustomMappingPage:
         self.override.toggled.connect(lambda _: self.guard(self.change_parent))
         self.parent_path.editingFinished.connect(lambda: self.guard(self.change_parent))
         row = W.QHBoxLayout(); rl.addLayout(row)
-        self.read_button = W.QPushButton('读取全部使用的 UE 母材质参数'); row.addWidget(self.read_button)
+        self.read_button = W.QPushButton('读取 UE 母材质参数')
+        self.read_button.setToolTip('读取全部使用的 UE 母材质参数')
+        row.addWidget(self.read_button)
         self.read_button.clicked.connect(lambda: self.guard(self.read_parameters))
-        same = W.QPushButton('将当前父材质用于选中槽'); row.addWidget(same)
+        same = W.QPushButton('父材质用于选中槽')
+        same.setToolTip('将当前父材质用于选中槽')
+        row.addWidget(same)
         same.clicked.connect(lambda: self.guard(self.assign_parent))
         tabs = W.QTabWidget(); rl.addWidget(tabs, 1)
         maps = W.QWidget(); ml = W.QVBoxLayout(maps); tabs.addTab(maps, 'Texture Parameter 映射')
@@ -65,7 +80,14 @@ class CustomMappingPage:
             self.table.horizontalHeader().setSectionResizeMode(column, W.QHeaderView.Fixed)
             self.table.setColumnWidth(column, width)
         ml.addWidget(self.table)
-        sources = W.QWidget(); sf = W.QFormLayout(sources); tabs.addTab(sources, 'PMX 来源与补选')
+        sources = W.QWidget()
+        sf = W.QFormLayout(sources)
+        source_scroll = W.QScrollArea()
+        source_scroll.setWidgetResizable(True)
+        source_scroll.setWidget(sources)
+        source_scroll.setFrameShape(W.QFrame.NoFrame)
+        tabs.addTab(source_scroll, 'PMX 来源与补选')
+        tabs.setMinimumHeight(202)
         self.source_info = W.QPlainTextEdit(); self.source_info.setReadOnly(True); self.source_info.setMaximumHeight(190)
         sf.addRow(self.source_info)
         self.source_fields = {}
@@ -78,11 +100,17 @@ class CustomMappingPage:
             field.editingFinished.connect(lambda: self.guard(self.refresh_preview))
         self.preview = W.QPlainTextEdit(); self.preview.setReadOnly(True); self.preview.setMaximumHeight(175)
         rl.addWidget(self.preview)
-        split.setSizes([280, 900])
+        split.setSizes([205, 900])
         actions = W.QHBoxLayout(); layout.addLayout(actions)
-        for title, callback in (('预览全部槽', self.preview_all), ('导出映射…', self.export), ('载入映射…', self.load),
-                                ('应用选中槽到 UE', self.apply), ('撤销上次自选材质应用', self.undo)):
-            button = W.QPushButton(title); actions.addWidget(button)
+        for title, hint, callback in (
+            ('预览全部槽', '预览全部材质槽', self.preview_all),
+            ('导出…', '导出映射', self.export), ('载入…', '载入映射', self.load),
+            ('应用到 UE', '应用选中槽到 UE', self.apply), ('撤销应用', '撤销上次自选材质应用', self.undo),
+        ):
+            button = W.QPushButton(title)
+            button.setToolTip(hint)
+            button.setAccessibleName(hint)
+            actions.addWidget(button)
             button.clicked.connect(lambda _=False, fn=callback: self.guard(fn))
         buttons = W.QDialogButtonBox(W.QDialogButtonBox.Save | W.QDialogButtonBox.Cancel)
         buttons.button(W.QDialogButtonBox.Save).setText('保存自选映射')

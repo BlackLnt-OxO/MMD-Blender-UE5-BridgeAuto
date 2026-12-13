@@ -98,6 +98,7 @@ def test_scene_jobs_and_outputs_use_transfer_directory(tmp_path, monkeypatch):
     assert job.folder.parent == transfer / 'MMDBridge_Jobs'
     assert job.data['settings']['character_output_dir'] == str(transfer)
     assert not (controller.home / 'jobs').exists()
+    controller.stop()
     next_job = controller.start(Settings(flow='scene', blender=str(blender), scene=str(scene)))
     assert next_job.folder.parent.parent.name == 'Middle_街道_02'
     assert job.data['asset_id'] != next_job.data['asset_id']
@@ -116,6 +117,7 @@ def test_selected_project_uses_readable_unique_scene_names_across_transfer_roots
         (tmp_path / name).mkdir()
         jobs.append(controller.start(Settings(flow='scene', blender=str(blender), scene=str(scene),
             project=str(project), character_output_dir=str(tmp_path / name))))
+        controller.stop()
     assert [job.data['asset_id'] for job in jobs] == ['railway_01', 'railway_02']
     for job in jobs:
         folder = project.parent / 'Content' / 'Scenes' / job.data['asset_folder']
@@ -165,7 +167,7 @@ def test_full_flow_launches_each_blender_version(tmp_path, monkeypatch):
         handle.close()
 
 
-def test_stop_kills_task_children_and_only_active_target_ue(tmp_path, monkeypatch):
+def test_stop_waits_for_exit_and_protects_terminal_receipts(tmp_path, monkeypatch):
     import mmd_bridge.controller as module
     controller = Controller(tmp_path / 'home')
     job = Job(tmp_path / 'job')
@@ -184,14 +186,17 @@ def test_stop_kills_task_children_and_only_active_target_ue(tmp_path, monkeypatc
         {'path': str(project), 'pid': 22}, {'path': str(tmp_path / 'Other.uproject'), 'pid': 33}])
     controller.processes = [('scene', SimpleNamespace(pid=11, poll=lambda: None, wait=lambda timeout: None))]
     controller.stop()
-    assert killed == [11, 22]
-    assert not controller.processes and controller.stopped
+    assert killed == [] and controller.poll()['state']=='stopping'
+    assert not (controller.mailbox / 'response.json').exists()
     assert (job.folder / 'ue_checkpoint.json').read_bytes() == original
-    assert read_json(controller.mailbox / 'response.json') == {'id': 'current', 'state': 'stopped'}
+    controller.processes[0][1].poll = lambda: 0
+    atomic_json(controller.mailbox / 'response.json', {'id':'current','state':'stopped'})
     assert controller.poll()['state'] == 'stopped'
-    job.status('complete', 'finished')
+    job.status('complete','finished')
+    snapshot = (job.folder/'status.json').read_bytes()
     controller.stop()
-    assert killed == [11, 22]  # An idle editor must survive stop.
+    assert (job.folder/'status.json').read_bytes() == snapshot
+    assert killed == []
 
 
 def test_scene_resume_retains_checkpoint_and_skips_completed_export(tmp_path, monkeypatch):
@@ -209,6 +214,7 @@ def test_scene_resume_retains_checkpoint_and_skips_completed_export(tmp_path, mo
     assert launches == ['scene']
     assert read_json(job.folder / 'scene_checkpoint.json')['completed'] == [1, 2]
     atomic_json(job.folder / 'manifest.json', {'scene': {'route': 'usd_stage'}})
+    controller.stop()
     controller.resume(job.folder)
     monkeypatch.setattr(controller, 'launch_ue', lambda: None)
     controller.poll()

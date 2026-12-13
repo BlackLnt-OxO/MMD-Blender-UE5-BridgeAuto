@@ -97,3 +97,26 @@ def test_window_persists_custom_namespace_without_changing_pbr_and_clears_old_pr
         assert window.character_material_overrides == pbr
     finally:
         window.close()
+
+
+def test_short_screen_keeps_custom_material_actions_visible(tmp_path,monkeypatch):
+    monkeypatch.setenv('QT_QPA_PLATFORM','offscreen')
+    from PySide6 import QtWidgets as W
+    from mmd_bridge.character_pbr_dialog import CharacterPBRDialog
+    app = W.QApplication.instance() or W.QApplication([])
+    cfg, row, _ = fixture(tmp_path)
+    dialog = CharacterPBRDialog(dict(model=cfg['model'],sha256=row['model_sha256'],materials=[row],
+                                     texture_count=1,custom_mapping_snapshot=1),cfg)
+    try:
+        dialog.resize(760,560)
+        dialog.show()
+        app.processEvents()
+        assert dialog.height()<=560 and dialog.width()<=760
+        actions = dialog.findChild(W.QDialogButtonBox)
+        assert actions.isVisible() and actions.geometry().bottom() < 560
+        tabs = dialog.findChild(W.QTabWidget)
+        tabs.setCurrentIndex(1)
+        app.processEvents()
+        assert tabs.currentWidget().verticalScrollBar().maximum()>0
+    finally:
+        dialog.close()

@@ -24,16 +24,22 @@ def _attachment_candidates(points, indices, materials):
     return candidates
 
 
-def read_geometry(path, *, include_mesh=False, extended=False):
+def read_geometry(path, *, include_mesh=False, extended=False, include_uv=False):
     raw=Path(path).read_bytes();reader=ByteReader(raw)
     if raw[:4]!=b'PMX ':raise PMXFormatError('不是有效PMX')
     reader.skip(4);header=_read_header(reader)
     header_names=[reader.read_text() for _ in range(4)]
-    count=reader.read_int(4);points=[];weights=[]
+    count=reader.read_int(4);points=[];weights=[];uvs=[];normals=[]
     if count>len(raw):raise PMXFormatError('顶点数非法')
     for _ in range(count):
         xyz=[reader.read_float() for _ in range(3)];points.append((xyz[0],xyz[2],xyz[1]))
-        reader.skip((5+header.additional_uvs*4)*4)
+        if include_uv:
+            x,y,z=(reader.read_float() for _ in range(3))
+            normals.append((x,z,y))
+            uvs.append((reader.read_float(),reader.read_float()))
+            reader.skip(header.additional_uvs*16)
+        else:
+            reader.skip((5+header.additional_uvs*4)*4)
         kind=reader.read_int(1)
         if kind==0:membership=[(reader.read_index(header.bone_index_size),1.)]
         elif kind in (1,3):
@@ -72,4 +78,4 @@ def read_geometry(path, *, include_mesh=False, extended=False):
         rows[material['pmx_index']]['model_name_context']=' '.join(header_names[:2])+' '+Path(path).stem
         if attachments.get(material['pmx_index']):
             rows[material['pmx_index']]['candidate_hosts']=attachments[material['pmx_index']]
-    return {'evidence':rows,'points':points,'weights':weights,'bones':bones,'materials':materials,'indices':indices} if include_mesh else rows
+    return {'evidence':rows,'points':points,'weights':weights,'bones':bones,'materials':materials,'indices':indices,**({'uvs':uvs,'normals':normals} if include_uv else {})} if include_mesh else rows

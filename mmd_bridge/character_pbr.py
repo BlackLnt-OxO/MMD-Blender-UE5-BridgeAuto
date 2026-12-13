@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .core import DEFAULT_SKIN_TONE, file_hash, resource_root, stable_id
 from .character_profiles import fingerprint
+from . import realistic
 
 VERSION = 9
 SHADING_VERSION = 11
@@ -51,6 +52,7 @@ W5_DRY_BASE_COLOR_GAIN = (1.0982423840, 1.2766556804, 1.0614343329)
 # Each shader needs its own linear gains to match the approved W5 diffuse skin
 # tone with its usual roughness, scatter and rosiness.
 W5_MATCHED_SKIN_COLOR_GAINS = {
+    'real_skin': W5_DRY_BASE_COLOR_GAIN,
     'classic': (1.1606321250, 1.8685510711, 1.3046349211),
     'skin_warm_wet': (1.1185605799, 1.3036526169, 1.0576233774),
 }
@@ -64,6 +66,7 @@ _W5_DEFAULTS = {**WARM_SKIN_DEFAULTS, **W5_DRY_DEFAULTS,
                 'WetRoughness': .098, 'WetReflection': 1.62, 'FilmMask': 1.}
 Y3_KNIT_PARAMETERS = {'HosieryKnitContrast': (0., 1., .93), 'HosieryKnitScale': (.35, 2.5, 1.17)}
 SURFACE_DEFAULTS = {
+    **realistic.DEFAULTS,
     'skin_warm_wet': {**WARM_SKIN_DEFAULTS, 'WetAmount': .88, 'WetRoughness': .1275,
                       'WetReflection': 1., 'FilmMask': 0.},
     W5_DRY: {**_W5_DEFAULTS, 'WetAmount': 0.},
@@ -74,9 +77,11 @@ SURFACE_DEFAULTS = {
     Y3_TOE: {'Roughness': .76, 'Specular': .17, 'Anisotropy': .30, 'DetailStrength': .06,
              'HosieryKnitContrast': .87, 'HosieryKnitScale': 1.22, 'FabricRoughnessVariation': .14},
 }
-SURFACE_RECIPE_VERSIONS = {'skin_warm_wet': 2, W5_DRY: 3, W5_RAIN: 2, Y3_SHEER: 4, Y3_TOE: 1}
+SURFACE_RECIPE_VERSIONS = {**dict.fromkeys(realistic.DEFAULTS, 1), 'real_metal': 2,
+                           'real_skin': 2, realistic.NYLON: 2, 'skin_warm_wet': 2,
+                           W5_DRY: 4, W5_RAIN: 2, Y3_SHEER: 4, Y3_TOE: 1}
 SURFACE_PARAMETERS = {'FlushMask': (0., 1., 0.), 'FilmMask': (0., 1., 0.), 'WetReflection': (0., 3., 1.),
-                      'SSSScaleCm': (0., 10., .38), **RAIN_PARAMETERS, **Y3_KNIT_PARAMETERS}
+                      'SSSScaleCm': (0., 10., .38), **RAIN_PARAMETERS, **Y3_KNIT_PARAMETERS, **realistic.NYLON_CONTROLS}
 
 
 def surface_family(kind):
@@ -353,6 +358,8 @@ def validate_override(value):
         raise ValueError('未知MatCap模式')
     if value.get('surface_preset', 'classic') not in ('classic', *SURFACE_DEFAULTS):
         raise ValueError('未知皮肤或丝袜材质预设')
+    if value.get('hosiery_color','auto') not in tuple(realistic.COLORS):
+        raise ValueError('未知丝袜颜色')
     if 'skin_tone' in value and value['skin_tone'] not in tuple(SKIN_TONE_PRESETS):
         raise ValueError('未知角色肤色预设')
     for key, number in value.get('params', {}).items():
@@ -422,11 +429,14 @@ def discover(base, files):
     return bound, candidates
 
 
-def plan(record, cfg, model_hash, files=()):
+def plan(record, cfg, model_hash, files=(), *, mesh=None, _preserve=False):
     override = override_for(cfg, model_hash, record['pmx_index'])
     context_record = dict(record, model_name=record.get('model_name') or Path(cfg.get('model', '')).stem)
     evidence = classification_evidence(context_record, use_surface_evidence='base_color' not in override.get('textures', {}))
     kind = override.get('type', 'auto')
+    if (not _preserve and kind=='auto' and realistic.selected('hosiery',cfg,override)==realistic.NYLON
+            and evidence['type'] in ('generic','cloth') and realistic.hosiery_name(record)):
+        evidence = dict(evidence, type='hosiery',method='nylon_name',matched='丝袜')
     if kind == 'auto':
         kind = evidence['type']
     else:
@@ -441,10 +451,20 @@ def plan(record, cfg, model_hash, files=()):
     scattering = face_source.get('skin_scattering', scattering)
     family = surface_family(kind)
     inherited_preset = face_source.get('surface_preset', cfg.get(f'character_{family}_material', 'classic'))
-    preset = override.get('surface_preset', inherited_preset)
-    if preset not in SURFACE_LIBRARY.get(family, {}):
+    preset = realistic.selected(kind, cfg, override) or inherited_preset
+    if _preserve:
+        preset = inherited_preset if inherited_preset not in realistic.DEFAULTS else 'classic'
+    is_real = kind in realistic.RECIPES and preset == realistic.RECIPES[kind][0]
+    if not is_real and preset not in SURFACE_LIBRARY.get(family, {}):
         preset = 'classic'
+    recipe = SURFACE_RECIPE_VERSIONS.get(preset, 1)
+    if preset == W5_DRY and kind != 'skin':
+        recipe = 3  # The body microstructure change does not apply to faces or lips.
+    if previous.get('surface_preset') == preset and (preset == W5_DRY or preset in realistic.V1_DEFAULTS):
+        recipe = previous.get('surface_recipe_version', 1)
     params = parameter_defaults(kind, scattering, preset)
+    if recipe == 1:
+        params.update(realistic.V1_DEFAULTS.get(preset, {}))
     # Keep the imported face defaults during a later single-slot edit. Explicit
     # lip overrides and source visibility still take precedence below.
     if preset == face_source.get('surface_preset', 'classic'):
@@ -515,21 +535,69 @@ def plan(record, cfg, model_hash, files=()):
               'source_textures': source_textures,
               'source_references': {key: record.get('mmd', {}).get(key, '') for key in ('texture_rel_path', 'sphere_texture_rel_path')},
               'status': 'white' if issues else 'needs_review' if missing_effects else 'ready'}
+    if preset == 'real_iris' and 'iris_mask' not in bound:
+        params['IrisDepth'] = 0.
     if kind == 'face' and evidence.get('surface_role') == 'lips':
         result['surface_role'] = 'lips'
         if face_source:
             result['face_parameter_source'] = copy.deepcopy(face_source)
     if preset != 'classic':
         result['surface_preset'] = preset
-        recipe = SURFACE_RECIPE_VERSIONS[preset]
-        if preset == W5_DRY and previous.get('surface_preset') == W5_DRY:
-            # Editing an existing dry skin keeps the color recipe stored with it.
-            recipe = previous.get('surface_recipe_version', 1)
         result['surface_recipe_version'] = recipe
         if preset == Y3_SHEER and alpha != 'translucent' and params['Opacity'] > 0:
             result['issues'].append('Y3 丝袜的透肤需要半透明和下面的皮肤网格，当前槽沿用源透明模式')
             if result['status'] == 'ready':
                 result['status'] = 'needs_review'
+    reason = ''
+    analysis = {}
+    if is_real and kind == 'skin':
+        if mesh is not None:
+            analysis = {'head_weight_ratio':mesh['evidence'][record['pmx_index']]['head_weight_ratio']}
+        else:
+            analysis = record.get('realistic_analysis') or previous.get('realistic_analysis', {})
+        if (analysis.get('head_weight_ratio', 1.) > .015 or
+                any(match['type']=='face' for match in evidence.get('conflicts',()))):
+            reason = '头部权重或共用脸部槽风险，保留原皮肤'
+    if preset == realistic.NYLON:
+        binding = bound.get('base_color', {})
+        if mesh is not None:
+            slots = cfg.get('character_material_overrides',{}).get(model_hash,{})
+            key = fingerprint([record['pmx_index'],binding.get('sha256'),binding.get('path'),
+                               record.get('mmd',{}).get('diffuse_color'),slots])
+            cache = mesh.setdefault('_nylon_measurements',{})
+            if key not in cache:
+                cache[key] = realistic.measure(mesh,record,binding,slots)
+            analysis = dict(cache[key])
+        elif previous.get('model_sha256')==model_hash:
+            analysis = record.get('realistic_analysis') or previous.get('realistic_analysis', {})
+            if 'samples' not in analysis or analysis.get('base_sha256') != binding.get('sha256'):
+                analysis = {}
+        color = override.get('hosiery_color', cfg.get('character_realistic', {}).get('hosiery_color', 'auto'))
+        reason = realistic.decision(record, analysis, override, color, alpha)
+        if color == 'auto':
+            color = analysis.get('color', 'source')
+        if analysis.get('backing',0.) >= .65 and override.get('alpha_mode','auto')=='auto' and params['Opacity']>0:
+            alpha = result['alpha_mode'] = 'translucent'
+        if alpha != 'translucent':
+            result['printed_hosiery'] = True
+        if 'ground' in analysis:
+            result['hosiery_ground'] = analysis['ground']
+        if color == 'white':
+            params.update(realistic.WHITE)
+            params.update(override.get('params', {}))
+        result['hosiery_color'] = color
+        result['manual_dye'] = override.get('hosiery_color', cfg.get('character_realistic', {}).get('hosiery_color')) in ('black','white')
+    if is_real and (reason or params['Opacity'] <= 0):
+        original = plan(record,cfg,model_hash,files,_preserve=True)
+        if reason and params['Opacity'] > 0:
+            if original['status'] == 'ready':
+                original['status'] = 'needs_review'
+            original['issues'].append(reason)
+            original['realistic_analysis'] = dict(analysis, reason=reason)
+            original['signature'] = fingerprint({k:v for k,v in original.items() if k!='signature'})
+        return original
+    if analysis:
+        result['realistic_analysis'] = analysis
     if missing_effects:
         result['missing_effects'] = missing_effects
         result['issues'].extend('PMX效果贴图缺失，保留可用基础色: '+item['reference'] for item in missing_effects)
@@ -649,7 +717,7 @@ def inherit_lip_face_defaults(records, cfg, model_hash):
         pbr['signature'] = fingerprint({key: value for key, value in pbr.items() if key != 'signature'})
 
 
-def inspect_model(path, cfg=None):
+def inspect_model(path, cfg=None, *, for_editor=False):
     from .pmx_reader import read_pmx
     model = read_pmx(path)
     digest = file_hash(path)
@@ -657,7 +725,9 @@ def inspect_model(path, cfg=None):
     from .pmx_geometry import read_geometry
     from .character_geometry_roles import purpose, geometry_override
     extended = bool((cfg or {}).get('character_geometry_mode'))
-    geometry_evidence = read_geometry(path, extended=True) if extended else read_geometry(path)
+    mesh = (read_geometry(path, include_mesh=True, include_uv=True, extended=extended)
+            if for_editor or realistic.needs_mesh(cfg or {}, digest) else None)
+    geometry_evidence = mesh['evidence'] if mesh else (read_geometry(path, extended=True) if extended else read_geometry(path))
     rows, records = [], []
     for material in model.materials:
         item = dict(material)
@@ -676,7 +746,7 @@ def inspect_model(path, cfg=None):
                           'sphere_texture_type': item['sphere_mode'],
                           'texture_rel_path': model.textures[item['texture_index']] if 0 <= item['texture_index'] < len(model.textures) else '',
                           'sphere_texture_rel_path': model.textures[item['sphere_index']] if 0 <= item['sphere_index'] < len(model.textures) else ''}}
-        item['pbr'] = plan(record, cfg or {}, digest, files)
+        item['pbr'] = plan(record, cfg or {}, digest, files, mesh=mesh)
         item['source_record'] = copy.deepcopy(record)
         record['character_material'] = {'pbr': item['pbr']}
         item['geometry_purpose'] = purpose(record, geometry_evidence.get(item['pmx_index']),
@@ -685,4 +755,5 @@ def inspect_model(path, cfg=None):
         rows.append(item)
     inherit_lip_face_defaults(records, cfg or {}, digest)
     return {'model': str(Path(path).resolve()), 'sha256': digest, 'materials': rows,
+            **({'analysis_mesh':mesh} if for_editor else {}),
             'texture_count': len(files)}

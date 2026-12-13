@@ -19,7 +19,22 @@ def enabled(settings):
         settings.flow == 'auto' or settings.flow == 'character' and bool(settings.additional_characters))
 
 
+def scope_inputs(settings):
+    if settings.flow in ('scene','camera'):
+        return replace(settings, character_blender='',character_master_material='',eye_master_material='',
+                       character_custom_materials={},character_material_overrides={},character_pbr_options={},character_realistic={},
+                       character_geometry_overrides={},character_material_preset='')
+    if settings.flow == 'character':
+        return replace(settings,scene_master_material='')
+    return settings
+
+
 def module_settings(settings):
+    for name, cfg in _modules(settings):
+        yield name, scope_inputs(cfg)
+
+
+def _modules(settings):
     """No branch carries another branch's inputs or software prerequisites."""
     common = dict(additional_characters=[], working_blend='')
     if settings.flow == 'auto' and settings.scene:
@@ -105,8 +120,20 @@ def verified_receipt(parent, item):
         raise ValueError('模块清单或 UE 回执身份不匹配')
     if report.get('error') or not report.get('assets') or not report.get('assets', {}).get('level'):
         raise ValueError('模块缺少可装配的终端 UE 结果')
-    if item['id'].startswith('character_') and not all(report['assets'].get(k) for k in ('mesh','skeleton','animation')):
-        raise ValueError('角色模块未生成可装配的网格、骨架和动画；诊断关卡不代表角色导入完成')
+    if item['id'].startswith('character_'):
+        from .core import check_character_mode
+        only = check_character_mode(child.data, manifest)
+        if only:
+            from .blender_validate import roundtrip_ready
+            if (report.get('checks', {}).get('model_only_version') != 1 or report['assets'].get('animation')
+                    or not roundtrip_ready(folder, manifest)):
+                raise ValueError('仅模型模块缺少匹配的回读或 UE 回执')
+        required = ('mesh', 'skeleton') if only else ('mesh', 'skeleton', 'animation')
+        if not all(report['assets'].get(k) for k in required):
+            raise ValueError('角色模块未生成可装配的网格、骨架' + ('' if only else '和动画') + '；诊断关卡不代表角色导入完成')
+    if item['id'] == 'camera':
+        from .camera_contract import validate_export
+        validate_export(child, manifest, report)
     if item['id'] == 'scene' and manifest.get('scene',{}).get('route') == 'usd_stage' and not report['assets'].get('usd_stage'):
         raise ValueError('场景模块缺少实际 USD Stage 回执')
     project = str(Path(report.get('project', '')).resolve()).casefold()
@@ -195,7 +222,7 @@ class CompositeRun:
         if signature != self.last_event:
             self.last_event = signature
             state = status.get('state', '')
-            visible = state if state in {'awaiting_geometry_selection', 'ue_wait_restart',
+            visible = state if state in {'awaiting_geometry_selection', 'awaiting_project', 'ue_process_unknown', 'ue_wait_restart',
                 'ue_wait_save', 'ue_wait_vram', 'ue_paused_gpu_crash', 'ue_paused_resource_limit'} else 'modules_running'
             self.parent.status(visible, f"[{self.active}] {status.get('message', state)}",
                                module=self.active, module_state=state, module_job=str(self.child.job.folder))
@@ -284,11 +311,7 @@ class CompositeRun:
         return read_json(self.parent.folder / 'status.json')
 
     def stop(self):
-        if self.child:
-            self.child.stop()
-        self.owner.stopped = True
-        (self.parent.folder / 'stop').touch()
-        self.parent.status('stopped', '组合任务已停止；独立模块检查点保留')
+        return self.owner.stop()
 
     def connect(self, project):
         project = Path(project).resolve()

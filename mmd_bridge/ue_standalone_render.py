@@ -377,6 +377,11 @@ class MMDBridgeRuntimeExecutor(u.MoviePipelinePythonHostExecutor):
             return
         if self.inner is None or _STATE.get('success') is not None:
             return
+        if (_RUN/'stop').is_file():
+            if not _STATE.get('cancel_requested'):
+                record(state='stopping',cancel_requested=True)
+                self.inner.cancel_all_jobs()
+            return
         probe_face_directions(time.monotonic())
         try:
             probe_character_pbr(time.monotonic())

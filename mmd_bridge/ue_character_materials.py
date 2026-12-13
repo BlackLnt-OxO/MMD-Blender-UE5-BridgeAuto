@@ -497,7 +497,8 @@ def character_blueprint(manager, mesh, records, animation=None, namespace=''):
     for component,materials in ((defaults.skeletal_mesh_component,defaults.main_materials),(defaults.outline_mesh,defaults.outline_materials)):
         component.set_skeletal_mesh_asset(mesh)
         component.set_editor_property('override_materials',materials)
-        component.override_animation_data(animation,True,True)
+        if animation:
+            component.override_animation_data(animation,True,True)
         component.set_simulate_physics(False)
         component.set_editor_property('component_use_fixed_skel_bounds', False)
         component.set_editor_property('consider_all_bodies_for_bounds', True)
@@ -510,6 +511,6 @@ def character_blueprint(manager, mesh, records, animation=None, namespace=''):
     assert u.EditorAssetLibrary.save_loaded_asset(blueprint,only_if_is_dirty=False)
     manager.protect_asset(blueprint)
     manager.report.setdefault('checks',{})['character_blueprint']={'path':blueprint.get_path_name(),
-        'meshes':2,'animation_playback':'independent','animation':animation.get_path_name() if animation else None,
+        'meshes':2,'animation_playback':'independent' if animation else 'reference_pose','animation':animation.get_path_name() if animation else None,
         'outline_materials':[mi.get_path_name() for mi in outlines]}
     return blueprint

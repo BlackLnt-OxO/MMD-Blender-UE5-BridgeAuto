@@ -11,6 +11,7 @@ from .core import (Job, read_json, atomic_json, file_hash, check_stop, Cancelled
                    recoverable_ue_asset_packages, recoverable_ue_generated_mesh,
                    scene_mesh_record_is_importable, ue_asset_root)
 from . import process
+from .bridge_protocol import runtime_hashes, claim, RELEASED, retire_interrupted
 from .ue_materials import Materials, prop
 from .ue_usd import spawn_stage, configure_stage_collision
 
@@ -334,6 +335,7 @@ def run_camera_cut_request(command):
             with contextlib.redirect_stdout(tee), contextlib.redirect_stderr(tee):
                 print(f"[MMDBridge] {tool_name} mode={mode}")
                 namespace = {"__name__": "__main__", "__file__": str(script_path)}
+                check_stop(job)
                 exec(compile(script_path.read_text(encoding="utf-8"), str(script_path), "exec"),
                      namespace, namespace)
         reports = sorted(session.glob("*.json"), key=lambda path: path.stat().st_mtime)
@@ -350,6 +352,8 @@ def run_camera_cut_request(command):
             return
         job.status("camera_cut_complete", f"{tool_name}：{mode} 完成；报告：{report}",
                    mode=mode, report=str(report), log=str(log_path))
+    except Cancelled as exc:
+        job.status('stopped', str(exc))
     except Exception:
         error = traceback.format_exc()
         try:
@@ -552,15 +556,29 @@ def import_job(folder):
         raise RuntimeError("新流程要求 UE 5.8.x；历史 FBX 任务兼容 UE 5.7.x")
     manifest_path = job.folder / "manifest.json"
     manifest = read_json(manifest_path)
+    from .core import check_character_mode
+    if check_character_mode(data, manifest):
+        from .blender_validate import roundtrip_ready
+        if not roundtrip_ready(job.folder, manifest):
+            raise ValueError('仅模型任务缺少匹配的模型 FBX 回读结果')
+        job.verify_inputs()
     if manifest.get('composition'):
         from .orchestration import child_folder, verified_receipt
         modules = {str(child_folder(job, item['job'])): item for item in data['module_jobs'] if item.get('job')}
         for reference in manifest['composition']:
             folder = child_folder(job, reference['job'])
-            verified_receipt(job, modules[str(folder)])
+            child, source, receipt = verified_receipt(job, modules[str(folder)])
+            if modules[str(folder)]['id'].startswith('character_'):
+                matches = [c for c in manifest.get('characters', []) if c.get('reuse_owner') == child.data['asset_id']]
+                if len(matches) != 1 or matches[0].get('reuse_assets') != receipt['assets']:
+                    raise RuntimeError('角色装配资产与模块回执不一致')
+                check_character_mode(child.data, matches[0])
             if (file_hash(folder/'manifest.json') != reference['manifest_sha256'] or
                     file_hash(folder/'ue_report.json') != reference['report_sha256']):
                 raise RuntimeError('模块输出在装配前已改变；请重新恢复组合任务')
+    if cfg.get('flow') == 'camera' and not manifest.get('composition'):
+        from .camera_contract import validate_export
+        validate_export(job, manifest)
     checkpoint, resumed = load_ue_checkpoint(job, data, manifest_path)
     check_stop(job)
     if manifest.get("schema") not in (1, 2) or manifest["job_id"] != data["id"]:
@@ -600,10 +618,6 @@ def import_job(folder):
         report['failures'] += [{'stage': 'module', 'name': item['id'], 'source': item.get('job') or '',
             'error': item.get('message') or item['state']} for item in report['modules']
             if item['state'] not in ('complete', 'needs_review')]
-        for item in report['modules']:
-            if item['state'] == 'needs_review':
-                report['skipped_items'].append({'stage':'module_review','name':item['id'],
-                    'reason':item.get('message') or '模块仍需复核'})
     ue_log = active_import_log(actual_project)
     report['checks']['import_log']=str(ue_log)
     ue_log_start = ue_log.stat().st_size if ue_log.is_file() else 0
@@ -654,7 +668,13 @@ def import_job(folder):
         save_generated_level(level_editor, world, root, owner)
         collect_import_garbage()
 
-        job.status("ue_import", "恢复并验证骨架、Morph Targets 和动作" if resumed else "导入骨架、Morph Targets 和动作")
+        characters = manifest.get('characters') or [manifest]
+        if manifest.get('characters') or 'model' in manifest['files'] or upstream:
+            animated = any(c.get('model_only_version') != 1 for c in characters)
+            job.status("ue_import", ("恢复并验证" if resumed else "导入") +
+                       "骨架、Morph Targets" + (" 和动作" if animated else "（仅模型）"))
+        else:
+            job.status("ue_import", "准备场景和序列")
         mesh = animation = None
         if upstream:
             from .ue_mmd2unreal import primary
@@ -681,23 +701,30 @@ def import_job(folder):
             destination = destination or root + "/Character"
             assets_report = report["assets"] if assets_report is None else assets_report
             checks = report["checks"] if checks is None else checks
+            only = character.get('model_only_version') == 1
+            if only:
+                checks['model_only_version'] = 1
             if character.get('reuse_assets'):
                 reused = character['reuse_assets']
                 imported_mesh = u.load_asset(reused['mesh'])
-                imported_animation = u.load_asset(reused['animation'])
-                if not isinstance(imported_mesh, u.SkeletalMesh) or not isinstance(imported_animation, u.AnimSequence):
+                imported_animation = None if only else u.load_asset(reused['animation'])
+                if not isinstance(imported_mesh, u.SkeletalMesh) or (not only and not isinstance(imported_animation, u.AnimSequence)):
                     raise RuntimeError('已验证的模块骨骼资产不可读')
-                for asset in (imported_mesh, imported_animation):
+                skeleton = imported_mesh.get_editor_property('skeleton')
+                if not skeleton or skeleton.get_path_name() != reused['skeleton']:
+                    raise RuntimeError('复用网格的骨架已更改，拒绝装配')
+                for asset in (imported_mesh, skeleton) if only else (imported_mesh, imported_animation):
                     if u.EditorAssetLibrary.get_metadata_tag(asset, 'MMDBridge.Owner') != character['reuse_owner']:
                         raise RuntimeError('模块骨骼资产归属已改变，拒绝装配')
-                if imported_mesh.get_editor_property('skeleton') != imported_animation.get_editor_property('skeleton'):
+                if not only and skeleton != imported_animation.get_editor_property('skeleton'):
                     raise RuntimeError('复用动画与骨架绑定不一致')
                 actual = [m.get_name() for m in imported_mesh.get_editor_property('morph_targets')]
                 if any(not any(name == m['exported'] or name.endswith('_'+m['exported']) for name in actual)
                        for m in character['morphs']):
                     check_quality(False, '复用网格缺少已导出的形态键', quality, policy)
-                checks.update(reused=True, morph_names=actual,
-                              animation_samples=validate_animation(imported_mesh, imported_animation, character, quality, policy))
+                checks.update(reused=True, morph_names=actual, morph_count=len(actual))
+                if not only:
+                    checks['animation_samples'] = validate_animation(imported_mesh, imported_animation, character, quality, policy)
                 assets_report.update(reused)
                 return imported_mesh, imported_animation
             assets = import_fbx(character["files"]["model"]["path"],destination,"SK_Character","model",owner=owner)
@@ -714,15 +741,19 @@ def import_job(folder):
             # mesh/animation referencing an unsaved package after editor restart.
             u.EditorAssetLibrary.save_loaded_asset(skeleton)
             u.EditorAssetLibrary.save_loaded_asset(imported_mesh)
-            assets = import_fbx(character["files"]["animation"]["path"],destination,"AN_Motion","animation",skeleton,owner=owner)
-            imported_animation = next((a for a in assets if isinstance(a,u.AnimSequence)),None)
-            if imported_animation is None:
-                raise RuntimeError("动画 FBX 未生成动画序列")
             morphs = [m.get_name() for m in imported_mesh.get_editor_property("morph_targets")]
             expected = [m["exported"] for m in character["morphs"]]
             missing = [name for name in expected if not any(m==name or m.endswith("_"+name) for m in morphs)]
             if missing:
                 check_quality(False, "Morph Targets 丢失: " + ", ".join(missing), quality, policy)
+            if only:
+                checks.update(morph_count=len(morphs), morph_names=morphs)
+                assets_report.update(mesh=imported_mesh.get_path_name(), skeleton=skeleton.get_path_name())
+                return imported_mesh, None
+            assets = import_fbx(character["files"]["animation"]["path"],destination,"AN_Motion","animation",skeleton,owner=owner)
+            imported_animation = next((a for a in assets if isinstance(a,u.AnimSequence)),None)
+            if imported_animation is None:
+                raise RuntimeError("动画 FBX 未生成动画序列")
             curves = [str(n) for n in u.AnimationLibrary.get_animation_curve_names(imported_animation,u.RawCurveTrackTypes.RCT_FLOAT)]
             if character.get('animated_morphs', expected) and not curves:
                 check_quality(False, "Morph 存在，但动画没有表情曲线", quality, policy)
@@ -1250,12 +1281,7 @@ def import_job(folder):
                       if ": Error:" in line]
         report["checks"]["ue_log_errors"] = log_errors
         unsupported=[r['name'] for r in material_records if r.get('surface')=='unsupported']
-        report['runtime_code_hashes']={name:file_hash(Path(__file__).parent/name) for name in (
-            'effective_inputs.py','pmx_binary.py','pmx_reader.py','pmx_model.py','export_quality.py','orchestration.py','ue_host.py','ue_reference.py','ue_materials.py','ue_appearance.py','ue_usd.py',
-            'fog_occlusion.py','ue_fog_occlusion.py','ue_fog_froxel.py','native_fog_candidate.py',
-            'ue_foliage.py','ue_render_policy.py','material_graph.py','material_contract.py','ocio_cache.py','ue_shader_data.py','material_policy.py','material_plan.py','material_workflow.py','material_results.py','material_repair.py','ue_material_repair.py','process.py','core.py','character_cel.py','ue_character_cel.py','character_profiles.py','face_sdf.py','ue_character_materials.py','character_pbr.py','ue_character_pbr.py','ue_character_pbr_edit.py',
-            'ue_character_rain.py','ue_character_nylon.py',
-            'character_texture_review.py','character_geometry.py','character_geometry_roles.py','blender_contour.py')}
+        report['runtime_code_hashes'] = RUNTIME_HASHES or runtime_hashes(Path(__file__).parent)
         report['material_source_records']=[{k:r[k] for k in ('id','name','source_name','source_material_id',
             'character_material','mmd','textures',
             'source_aliases','source_objects','pmx_index','strategy','strategy_requested','basic_pbr_bake',
@@ -1275,7 +1301,11 @@ def import_job(folder):
         report['checks']['missing_external_files'] = missing_external
         failures = report.get("failures", [])
         skipped_items = report.get("skipped_items", [])
-        appearance_review=report['checks'].get('appearance_visual_review',[])
+        appearance_review = list(report['checks'].get('appearance_visual_review', []))
+        for item in report.get('modules', []):
+            if item['state'] == 'needs_review':
+                appearance_review.append({'stage':'module_review', 'name':item['id'],
+                    'reason':item.get('message') or '已装配，模块仍需复核'})
         quality = list(dict.fromkeys([*manifest.get('quality_issues', []), *report.get('quality_issues', [])]))
         report['quality_issues'] = quality
         appearance_review = [*appearance_review, *[{'stage':'export_quality','name':'可导入结果','reason':issue} for issue in quality]]
@@ -1414,8 +1444,11 @@ def restore_scene_actor_labels():
             generated[path].get_owner().set_actor_label(label, False)
 
 
+RUNTIME_HASHES = None
+
+
 def start_bridge(mailbox, project):
-    global TICK,LAST,CAMERA_LAST
+    global TICK,LAST,CAMERA_LAST,RUNTIME_HASHES
     # The Python plugin also starts in -game MRQ processes. Editor commands and
     # label restoration must not run there or consume the editor's mailbox.
     if hasattr(u, 'UnrealEditorSubsystem') and u.get_editor_subsystem(u.UnrealEditorSubsystem) is None:
@@ -1426,19 +1459,12 @@ def start_bridge(mailbox, project):
         u.unregister_slate_post_tick_callback(TICK)
     receipt=box/'response.json'
     saved_receipt = read_json(receipt) if receipt.exists() else {}
-    terminal_states = {"complete", "needs_review", "failed", "stopped", "cancelled", "upstream_blocked", "ue_wait_vram", "ue_paused_gpu_crash", "ue_paused_resource_limit"}
-    # A crash/restart must replay a request whose receipt only captured an
-    # intermediate state such as awaiting_ue or ue_wait_vram.
+    terminal_states = RELEASED
     LAST = saved_receipt.get('id') if saved_receipt.get('state') in terminal_states else None
     camera_receipt = box/'camera_cut_response.json'
     CAMERA_LAST=read_json(camera_receipt).get('id') if camera_receipt.exists() else None
     module_dir = Path(__file__).parent
-    code_hashes = {name: file_hash(module_dir / name) for name in ('character_material_preset.py','ue_character_material_preset.py','character_custom_materials.py','ue_custom_materials.py','ue_custom_material_edit.py','effective_inputs.py','pmx_binary.py','pmx_reader.py','pmx_model.py','export_quality.py','orchestration.py','ue_host.py','ue_reference.py','ue_materials.py','ue_appearance.py','ue_usd.py',
-        'ue_frame_rate_upgrade.py',
-        'fog_occlusion.py','ue_fog_occlusion.py','ue_fog_froxel.py','native_fog_candidate.py',
-        'ue_foliage.py','ue_render_policy.py','material_graph.py','material_contract.py','ocio_cache.py','ue_shader_data.py','material_policy.py','material_plan.py','material_workflow.py','material_results.py','material_repair.py','ue_material_repair.py','material_surface.py','ue_material_surface.py','process.py','core.py','character_cel.py','ue_character_cel.py','character_profiles.py','face_sdf.py','ue_character_materials.py','character_pbr.py','ue_character_pbr.py','ue_character_pbr_edit.py',
-        'ue_character_rain.py','ue_character_nylon.py',
-        'character_texture_review.py','character_geometry.py','character_geometry_roles.py','blender_contour.py')}
+    code_hashes = RUNTIME_HASHES = runtime_hashes(module_dir)
     def tick(delta):
         global LAST,CAMERA_LAST,LAST_TIME,LABEL_TIME,BUSY
         if BUSY:
@@ -1477,7 +1503,11 @@ def start_bridge(mailbox, project):
                 command = read_json(surface_request)
                 surface_receipt = box/'material_surface_response.json'
                 received = read_json(surface_receipt) if surface_receipt.exists() else {}
-                if command['id'] != received.get('id'):
+                if command['id'] == received.get('id') and received.get('state') == 'running':
+                    retire_interrupted(box, 'material_surface_', command, actual)
+                elif command['id'] != received.get('id'):
+                    if not claim(box, 'material_surface_', command, actual):
+                        return
                     BUSY = True
                     atomic_json(surface_receipt, {'id': command['id'], 'state': 'running'})
                     try:
@@ -1497,7 +1527,11 @@ def start_bridge(mailbox, project):
                 command = read_json(render_request)
                 render_receipt = box / 'render_response.json'
                 received = read_json(render_receipt) if render_receipt.exists() else {}
-                if command['id'] != received.get('id'):
+                if command['id'] == received.get('id') and received.get('state') == 'ue_render':
+                    retire_interrupted(box, 'render_', command, actual)
+                elif command['id'] != received.get('id'):
+                    if not claim(box, 'render_', command, actual):
+                        return
                     BUSY = True
                     atomic_json(render_receipt, {'id': command['id'], 'state': 'ue_render'})
                     def rendered():
@@ -1507,9 +1541,12 @@ def start_bridge(mailbox, project):
                         atomic_json(render_receipt, {'id': command['id'], 'state': status.get('state'), 'time': time.time()})
                     try:
                         from .ue_reference import start
-                        if (Job(command['job']).folder / 'stop').exists():
-                            raise ValueError('任务已停止；请从 GUI 重新发起渲染')
-                        start(command['job'], rendered, pipeline=command.get('pipeline'))
+                        job = Job(command['job'])
+                        if (job.folder / 'stop').exists():
+                            job.status('stopped','已取消排队的 UE 参考帧请求')
+                            rendered()
+                        else:
+                            start(command['job'], rendered, pipeline=command.get('pipeline'))
                     except Exception:
                         Job(command['job']).status('failed', traceback.format_exc())
                         rendered()
@@ -1517,10 +1554,22 @@ def start_bridge(mailbox, project):
             if camera_request.exists():
                 command = read_json(camera_request)
                 if command["id"] != CAMERA_LAST:
+                    if not claim(box, 'camera_cut_', command, actual):
+                        # A second editor may have finished this command since our last tick.
+                        reply = read_json(camera_receipt) if camera_receipt.is_file() else {}
+                        if reply.get('id') == command['id'] and reply.get('state') in RELEASED:
+                            CAMERA_LAST = command['id']
+                        return
                     CAMERA_LAST = command["id"]
                     BUSY = True
                     try:
-                        run_camera_cut_request(command)
+                        session = Job(command['session'])
+                        if (session.folder/'stop').is_file():
+                            session.status('stopped', '已取消排队的镜头操作')
+                        else:
+                            run_camera_cut_request(command)
+                    except Exception:
+                        session.status('camera_cut_failed', traceback.format_exc(),mode=command.get('mode'))
                     finally:
                         BUSY = False
                     camera_status_path = Path(command["session"]) / "status.json"
@@ -1539,6 +1588,8 @@ def start_bridge(mailbox, project):
             if request.exists():
                 command = read_json(request)
                 if command["id"] != LAST:
+                    if not claim(box, '', command, actual):
+                        return
                     LAST = command["id"]
                     paused = read_json(Path(command["job"]) / "status.json").get("state")
                     if paused in {"ue_paused_gpu_crash", "ue_paused_resource_limit", "stopped"} or (Path(command['job']) / 'stop').exists():

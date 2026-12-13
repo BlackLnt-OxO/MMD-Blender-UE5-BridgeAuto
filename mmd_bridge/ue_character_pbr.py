@@ -5,10 +5,11 @@ import json
 
 import unreal as u
 
-from .character_pbr import (VERSION, DEFAULTS, PARAMETERS, W5_RAIN, W5_PRESETS, W5_DRY_DEFAULTS, WARM_SKIN_PRESETS,
+from .character_pbr import (VERSION, DEFAULTS, PARAMETERS, W5_DRY, W5_RAIN, W5_PRESETS, W5_DRY_DEFAULTS, WARM_SKIN_PRESETS,
                             Y3_SHEER, Y3_TOE, base_color_tint, detail_map_names, SKIN_SCATTERING,
                             skin_highlight_profile)
 from .character_profiles import fingerprint
+from .realistic import NYLON, DEFAULTS as REAL_SURFACES
 from .core import file_hash, resource_root, stable_id
 from .ue_character_materials import enable_character_usage
 
@@ -123,6 +124,10 @@ def _sample(m, semantic, *, normal=False, data=False, coordinates=None, builtin=
     node = m.node('TextureSampleParameter2D', parameter_name=semantic+'_Tex', texture=texture,
                   sampler_type=(u.MaterialSamplerType.SAMPLERTYPE_NORMAL if normal else
                                 u.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR if data else u.MaterialSamplerType.SAMPLERTYPE_COLOR))
+    # Repeatable microstructure and neutral data can share wrapping samplers
+    # on the forward translucency path, where separate slots exceed SM5 limits.
+    if getattr(m, '_share_fabric_samplers', False) and (builtin or data):
+        node[0].set_editor_property('sampler_source', u.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS)
     if coordinates:
         m.connect(coordinates, node, 'Coordinates')
     return node
@@ -216,7 +221,7 @@ def _face_scattering(m):
     return m.op('Multiply', m.scalar('SSSStrength', .3), mask)
 
 
-def _hosiery_opacity(m, opacity, uv, *, y3=False, knit=None, interlock=False):
+def _hosiery_opacity(m, opacity, uv, *, y3=False, knit=None, interlock=False, strain=None):
     # Keep the angle-dependent knit at the standard thickness, then scale its
     # coverage linearly. Putting thickness in the transmission exponent left
     # thick presets visibly sheer in front and capped by the source PMX alpha.
@@ -228,6 +233,8 @@ def _hosiery_opacity(m, opacity, uv, *, y3=False, knit=None, interlock=False):
     else:
         knit = m.op('Multiply', knit, m.constant(1.12 if interlock else .82))
     density = m.scalar('HosieryCoverage', .5)
+    if strain is not None:
+        density = m.op('Saturate', m.op('Multiply', density, strain))
     amplitude = m.op('Multiply', density, m.op('Subtract', m.constant(1), density))
     variation = m.op('Multiply', knit, amplitude)
     coverage = m.op('Saturate', m.op('Add', density, variation))
@@ -247,7 +254,7 @@ def _hosiery_opacity(m, opacity, uv, *, y3=False, knit=None, interlock=False):
     return m.op('Saturate', m.op('Multiply', coverage, thickness))
 
 
-def _y3_slab(m, channels, recipe):
+def _y3_slab(m, channels, recipe, *, fine=False):
     """Build nylon reflection and dyed transmission from the same knit coverage."""
     surface = m.node('SubstrateSlabBSDF', sub_surface_type=u.MaterialSubSurfaceType.MSS_SIMPLE_VOLUME)
     metalness = m.node('SubstrateMetalnessToDiffuseAlbedoF0')
@@ -257,7 +264,10 @@ def _y3_slab(m, channels, recipe):
     m.connect((metalness[0], 'F0'), surface, 'F0')
     for pin in ('Roughness', 'Normal', 'Tangent', 'Anisotropy', 'EmissiveColor'):
         m.connect(channels[pin], surface, pin)
-    if recipe >= 4:
+    if fine:
+        m.connect(m.scalar('HosierySheenWidth', .245), surface, 'Second Roughness')
+        m.connect(m.constant(.285), surface, 'Second Roughness Weight')
+    elif recipe >= 4:
         m.connect(m.op('Max', m.constant(.055), m.op('Multiply', channels['Roughness'], m.constant(.34))),
                   surface, 'Second Roughness')
         m.connect(m.constant(.31), surface, 'Second Roughness Weight')
@@ -268,10 +278,17 @@ def _y3_slab(m, channels, recipe):
     neutral = m.op('Max', m.op('OneMinus', opacity), m.constant(.0001))
     transmission = []
     dye = (1.43, 1.16, 1.055) if recipe >= 4 else (1.42, 1.035, .995) if recipe == 3 else (1.52, 1.04, .96)
+    if fine:
+        # Near-neutral light transport on white yarn. Keep the wider lobe
+        # available in transmitted highlights without adding energy via emission.
+        dye = (1.86, 1.65, 1.54)
     for exponent in dye:
         channel = m.node('Power')
         m.connect(neutral, channel, 'Base')
-        m.connect(m.constant(exponent), channel, 'Exp')
+        factor = m.constant(exponent)
+        if fine:
+            factor = _lerp(m, factor, m.constant(1.), m.scalar('HosieryWhite', 0.))
+        m.connect(factor, channel, 'Exp')
         transmission.append(channel)
     transmit_rg = m.op('AppendVector', transmission[0], transmission[1])
     transmit = m.op('AppendVector', transmit_rg, transmission[2])
@@ -361,7 +378,6 @@ def master(m, record, white=False):
     toe = surface == Y3_TOE
     recipe = pbr.get('surface_recipe_version', 1)
     interlock = y3 and recipe >= 4
-    colored_nylon = y3 and blend == 'translucent' and recipe >= 2
     key = f'{kind}_{blend}_{"Two" if side else "One"}_v{classification_version}'
     key += '_S'+str(shading_version)
     key += '_D'+str(defaults_version)
@@ -389,11 +405,15 @@ def master(m, record, white=False):
             return material
         m.verify_asset(material)
         return material
+    real = surface in REAL_SURFACES
+    fine = surface == NYLON
+    colored_nylon = blend == 'translucent' and (fine or (y3 and recipe >= 2))
     material = m.create(name, u.Material, u.MaterialFactoryNew())
     previous = m.material
     previous_shader = getattr(m, '_pbr_shader', None)
     previous_channels = getattr(m, '_pbr_slab_channels', None)
     m.material = material
+    m._share_fabric_samplers = real
     try:
         # Substrate exposes clear-coat/cloth inputs directly. The corresponding
         # legacy CustomData MaterialProperty values are hidden from UE Python.
@@ -424,7 +444,12 @@ def master(m, record, white=False):
         base = _sample(m, 'base_color')
         uv = m.node('TextureCoordinate', coordinate_index=0)
         knit = None
-        if (y3 and recipe >= 3) or toe:
+        stretch = None
+        if fine:
+            from .ue_character_nylon import fine_knit, strain
+            knit = fine_knit(m, uv, recipe=recipe)
+            stretch = strain(m)
+        elif (y3 and recipe >= 3) or toe:
             from .ue_character_nylon import sample
             knit = sample(m, uv, interlock=interlock, ribbed=toe)
         # Iris parallax is gated by an explicitly supplied iris mask.
@@ -445,7 +470,7 @@ def master(m, record, white=False):
         opacity = m.op('Multiply', opacity, _lerp(m, m.constant(1), separate, m.scalar('Use_opacity', 0)))
         if kind == 'hosiery' and blend == 'translucent' and not toe:
             opacity = _hosiery_opacity(m, opacity, uv, y3=y3, knit=knit[0] if knit is not None else None,
-                                       interlock=interlock)
+                                       interlock=interlock, strain=stretch)
         if alpha_graph_version:
             # Coverage belongs to the final material output. Keep it wired even
             # for Opaque parents so an instance's Masked override can use it.
@@ -458,6 +483,7 @@ def master(m, record, white=False):
             _property(m, m.constant([1, 1, 1]), 'MP_BASE_COLOR')
             _property(m, m.constant(.8), 'MP_ROUGHNESS')
         else:
+            smooth_dry = kind == 'skin' and surface == W5_DRY and recipe >= 4
             detail_names = detail_map_names(kind)
             wet = kind in ('skin', 'face') and not warm_skin
             wet_alpha = wet_control = wet_normal = wet_rotation = None
@@ -486,7 +512,15 @@ def master(m, record, white=False):
             if warm_skin:
                 color = _lerp(m, color, _vector(m, 'FlushTint', [.386429, .109462, .168269, 1]),
                               _warm_mask(m, 'skin_flush_mask', 'FlushMask'))
-                dry_noise = _warm_noise(m, uv, 166, 166)
+                if smooth_dry:
+                    # Sample the mip-filtered skin field in UV space. Large procedural
+                    # roughness changes show through sheer fabrics in grazing light.
+                    detail_uv = m.op('Multiply', uv, m.scalar('DetailTiling', 45))
+                    micro = _sample(m, 'detail_roughness', data=True, coordinates=detail_uv,
+                                    builtin=detail_names['detail_roughness'])
+                    dry_noise = (micro[0], 'R')
+                else:
+                    dry_noise = _warm_noise(m, uv, 166, 166)
                 if rain:
                     from .ue_character_rain import field
                     water_f0 = m.op('Multiply', m.constant(((1.333-1)/(1.333+1))**2),
@@ -506,7 +540,25 @@ def master(m, record, white=False):
                 color = _lerp(m, color, rosy, m.scalar('SkinRosiness', .35 if defaults_version >= 6 else .3))
             if wet:
                 color = m.op('Multiply', color, _lerp(m, m.constant(1), m.constant(.98), wet_alpha))
-            if toe:
+            if fine:
+                # Keep printed patterns, authored colour differences and alpha.
+                # The reference swatch is measured only on this material's UVs.
+                dye = _vector(m, 'HosieryDye', [.022, .021, .024, 1.])
+                swatch = _vector(m, 'HosieryGround', [.022, .021, .024, 1.])
+                residual = m.op('Subtract', color, swatch)
+                target = m.op('Saturate', m.op('Add', dye, residual))
+                color = _lerp(m, color, target, m.scalar('HosieryDyeAmount', 0.))
+                if not colored_nylon:
+                    weight = m.op('Saturate', m.scalar('HosieryThickness', 1.))
+                    knit = tuple(m.op('Multiply', v, weight) for v in knit)
+                    cover = _hosiery_opacity(m, m.constant(1), uv, knit=knit[0], strain=stretch)
+                    edge = m.op('Subtract', cover, m.scalar('HosieryCoverage', .5))
+                    direction = _lerp(m, m.constant(-.42), m.constant(.28), m.scalar('HosieryWhite', 0.))
+                    color = m.op('Multiply', color, m.op('Add', m.constant(1.),
+                                 m.op('Multiply', weight, m.op('Multiply', edge, direction))))
+                grain = m.op('Multiply', knit[0], m.constant(.15))
+                color = m.op('Saturate', m.op('Multiply', color, m.op('Add', m.constant(1.), grain)))
+            elif toe:
                 color = m.op('Multiply', color, m.op('Add', m.constant(1.),
                              m.op('Multiply', knit[0], m.constant(1.15))))
             elif knit is not None:
@@ -524,21 +576,43 @@ def master(m, record, white=False):
                 value = _lerp(m, m.scalar(parameter, default), sample, m.scalar('Use_'+semantic, 0))
                 if semantic == 'roughness':
                     if warm_skin:
-                        variation = m.op('Multiply', m.op('Subtract', dry_noise, m.constant(.5)), m.constant(.125))
+                        amount = m.constant(.023 if smooth_dry else .125)
+                        if smooth_dry:
+                            amount = m.op('Multiply', amount, m.op('Divide', m.scalar('DetailStrength', .038),
+                                                                   m.constant(.038)))
+                        variation = m.op('Multiply', m.op('Subtract', dry_noise, m.constant(.5)), amount)
                         value = m.op('Saturate', m.op('Add', value, variation))
                         if blendable_wet:
                             # Blendable packs one effective surface. Keep the authored film's
                             # local roughness contrast when two independent lobes cannot fit.
                             value = _lerp(m, value, film[1], film[2])
+                    elif surface == 'real_metal':
+                        # Satin-finished hardware. The tangent-aligned fine scratches
+                        # and rolled finish converge to mean roughness in the distance.
+                        grain = m.custom_expression('Brushed finish', '''
+float2 p = UV*Tiling;
+float x = 11.*p.x + .08*sin(.46*p.y);
+float keep = 1.-smoothstep(.22,.75,fwidth(x));
+float2 key = floor(x)+float2(0.,1.);
+float2 noise = frac((key*.1031)*frac(key*.11369+19.19)*197.53);
+float scratch = lerp(noise.x, noise.y, smoothstep(.15,.85,frac(x)))-.5;
+float matte = sin(41.9*p.x+13.13*p.y)*sin(25.6*p.y-11.73*p.x);
+return .53*scratch*keep+.105*matte*(1.-smoothstep(.08,.22,length(fwidth(p))));
+''', (('UV',uv), ('Tiling',m.scalar('DetailTiling',67.))), u.CustomMaterialOutputType.CMOT_FLOAT1)
+                        amount = m.scalar('FabricRoughnessVariation',.095)
+                        value = m.op('Saturate', m.op('Add', value, m.op('Multiply',grain,amount)))
                     elif 'detail_roughness' in detail_names:
                         detail_uv = m.op('Multiply', uv, m.scalar('DetailTiling', 45))
                         grain = _sample(m, 'detail_roughness', data=True, coordinates=detail_uv,
                                         builtin=detail_names['detail_roughness'])
-                        amount = m.scalar('FabricRoughnessVariation', .22) if kind in ('cloth', 'satin') or knit is not None or y3 else m.constant(.12)
+                        amount = m.scalar('FabricRoughnessVariation', .22) if real or kind in ('cloth', 'satin') or knit is not None or y3 else m.constant(.12)
                         variation = m.op('Multiply', m.op('Subtract', (grain[0], 'R'), m.constant(.5)), amount)
                         value = m.op('Saturate', m.op('Add', value, variation))
                     if wet:
                         value = _lerp(m, value, m.scalar('WetRoughness', .04), wet_alpha)
+                    if fine and not colored_nylon:
+                        width = m.scalar('HosierySheenWidth', .245)
+                        value = _lerp(m, value, width, m.op('Multiply', weight, m.constant(.4)))
                     if knit is not None:
                         value = m.op('Saturate', m.op('Subtract', value, m.op('Multiply', knit[0], m.constant(.16))))
                 _property(m, value, output)
@@ -551,7 +625,13 @@ def master(m, record, white=False):
             elif wet:
                 # UE's water dielectric F0 is approximately 0.02 (Specular .255).
                 specular = _lerp(m, specular, m.constant(.255), wet_alpha)
-            if knit is not None and not toe:
+            if fine:
+                modulation = m.op('Add', m.op('Multiply', knit[0], m.constant(2.4)),
+                                  m.op('Multiply', knit[2], m.constant(1.9)))
+                modulation = m.op('Multiply', modulation, m.scalar('HosieryFiberReflection', .46))
+                specular = m.op('Saturate', m.op('Multiply', m.op('Multiply', specular,
+                    m.scalar('HosierySheen', 1.)), m.op('Add', m.constant(1.), modulation)))
+            elif knit is not None and not toe:
                 modulation = 4.25 if interlock else .30 if toe else 3.05
                 fiber_reflection = m.op('Max', m.constant(.20 if interlock else .28),
                                        m.op('Add', m.constant(1), m.op('Multiply', knit[0], m.constant(modulation))))
@@ -568,7 +648,7 @@ def master(m, record, white=False):
                            m.scalar('DetailStrength', .05))
             final_normal = m.op('Add', (normal[0], 'RGB'), perturb)
             if knit is not None:
-                final_normal = m.op('Add', final_normal, m.op('Multiply', knit[1], m.constant(.31)))
+                final_normal = m.op('Add', final_normal, m.op('Multiply', knit[1], m.constant(.165 if fine else .31)))
             if wet:
                 xy = m.node('ComponentMask', r=True, g=True)
                 m.connect((wet_normal[0], 'RGB'), xy, 'Input')
@@ -579,12 +659,16 @@ def master(m, record, white=False):
                     m.op('Multiply', wet_control, m.scalar('WetNormalStrength', 1.)))
                 final_normal = m.op('Add', final_normal, water_perturb)
             if warm_skin:
-                if rain and recipe >= 2:
+                if rain and recipe >= 2 and not smooth_dry:
                     # At the reference strength, preserve the original dry microsurface.
                     strength = W5_DRY_DEFAULTS['DetailStrength']
                     relief = m.op('Divide', m.scalar('DetailStrength', strength), m.constant(strength))
                     dry_noise = m.op('Multiply', dry_noise, relief)
-                dry_normal = _warm_normal(m, (normal[0], 'RGB'), dry_noise, .008)
+                if smooth_dry:
+                    dry_normal = m.op('Normalize', m.op('Add', (normal[0], 'RGB'),
+                                                       m.op('Multiply', perturb, m.constant(.38))))
+                else:
+                    dry_normal = _warm_normal(m, (normal[0], 'RGB'), dry_noise, .008)
                 if rain:
                     from .ue_character_rain import coat_normal
                     world_normal = m.node('Transform', transform_source_type=u.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_TANGENT,
@@ -666,7 +750,7 @@ def master(m, record, white=False):
                 shader[0].set_editor_property('subsurface_profile', material.get_editor_property('subsurface_profile'))
         front = shader
         if colored_nylon:
-            front = _y3_slab(m, m._pbr_slab_channels, recipe)
+            front = _y3_slab(m, m._pbr_slab_channels, recipe, fine=fine)
         elif warm_skin and not blendable_wet:
             front = _water_layer(m, shader, water_normal, *film[1:], opacity if blend == 'translucent' else None)
         if not m.lib.connect_material_property(front[0], front[1], u.MaterialProperty.MP_FRONT_MATERIAL):
@@ -677,6 +761,9 @@ def master(m, record, white=False):
         # UE 5.8 never reads a new root pin against the preceding expression cache.
         if kind == 'glass' and blend == 'translucent':
             _property(m, m.scalar('IOR', 1.45), 'MP_REFRACTION')
+        if fine:
+            from .ue_character_nylon import describe
+            describe(m)
         errors = m.lib.recompile_material(material)
         if errors:
             raise RuntimeError('PBR母材质编译失败: ' + str(errors))
@@ -692,6 +779,7 @@ def master(m, record, white=False):
         return material
     finally:
         m._pbr_shader = previous_shader
+        m._share_fabric_samplers = False
         m._pbr_slab_channels = previous_channels
         m.material = previous
 
@@ -767,6 +855,15 @@ def instance(m, record, parent, white=False):
                 u.LinearColor(float(channel == 'r'), float(channel == 'g'), float(channel == 'b'), 0))
     m.lib.set_material_instance_vector_parameter_value(result, 'BaseColorTint',
                                                        u.LinearColor(*base_color_tint(record, white=white), 1.))
+    if not white and pbr.get('surface_preset') == NYLON:
+        dye = pbr.get('hosiery_color', 'source')
+        light = dye == 'white'
+        scalar('HosieryWhite', light)
+        scalar('HosieryDyeAmount', dye in ('white','black') and (not pbr.get('printed_hosiery') or pbr.get('manual_dye')))
+        ground = pbr.get('hosiery_ground', base_color_tint(record))
+        target = (.75,.735,.70) if light else (.022,.021,.025)
+        for key, rgb in (('HosieryGround', ground), ('HosieryDye', target)):
+            m.lib.set_material_instance_vector_parameter_value(result, key, u.LinearColor(*rgb, 1.))
     matcap = pbr.get('matcap', {})
     scalar('UseMatCap', not white and matcap.get('enabled', False))
     scalar('MatCapAdd', matcap.get('mode') == 2)
@@ -794,7 +891,7 @@ def instance(m, record, parent, white=False):
         m.report.setdefault('needs_review_materials', []).append({'material_id': record['id'],
             'name': record['name'], 'missing_effects': pbr['missing_effects'],
             'reasons': pbr.get('issues', []), 'base_color_preserved': not white})
-    elif pbr.get('surface_preset') and pbr.get('status') == 'needs_review':
+    elif (pbr.get('surface_preset') or pbr.get('realistic_analysis')) and pbr.get('status') == 'needs_review':
         m.report.setdefault('needs_review_materials', []).append({'material_id': record['id'],
             'name': record['name'], 'reasons': pbr.get('issues', []), 'base_color_preserved': not white})
     if white:
@@ -817,7 +914,7 @@ def reuse(m, record, instance):
         'alpha_mode':pbr.get('alpha_mode'),'binding_hash':signature(record),'reused':True}
     if pbr.get('surface_preset'):
         m.report['material_routes'][record['id']]['surface_preset'] = pbr['surface_preset']
-    if pbr.get('missing_effects') or (pbr.get('surface_preset') and pbr.get('status') == 'needs_review'):
+    if pbr.get('missing_effects') or ((pbr.get('surface_preset') or pbr.get('realistic_analysis')) and pbr.get('status') == 'needs_review'):
         items = m.report.setdefault('needs_review_materials', [])
         if not any(item['material_id'] == record['id'] for item in items):
             items.append({'material_id': record['id'], 'name': record['name'],

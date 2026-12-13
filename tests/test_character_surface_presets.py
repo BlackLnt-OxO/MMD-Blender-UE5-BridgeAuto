@@ -104,7 +104,7 @@ def test_w5_dry_skin_tone_keeps_saved_recipes_and_manual_textures():
     expected = {'Roughness': .56, 'Specular': .245, 'SSSStrength': .135,
                 'SSSScaleCm': .17, 'DetailStrength': .038}
     assert {key: pbr['params'][key] for key in expected} == expected
-    assert pbr['surface_recipe_version'] == 3
+    assert pbr['surface_recipe_version'] == 4
     assert base_color_tint(record) == pytest.approx(linear_rgb((221, 172, 149)))
     assert base_color_tint(record, white=True) == record['mmd']['diffuse_color']
     pbr.pop('skin_tone')
@@ -341,8 +341,15 @@ def test_picker_uses_the_static_image_registered_for_each_preset(tmp_path, monke
     hotspot = view.visualRect(combo.model().index(warm, 0)).center()
     help_event = QtGui.QHelpEvent(QtCore.QEvent.Type.ToolTip, hotspot, view.viewport().mapToGlobal(hotspot))
     app.sendEvent(view.viewport(), help_event)
-    assert QtWidgets.QToolTip.text() == tip
-    QtWidgets.QToolTip.hideText()
+    # The configured desktop routes tooltip events to its own rich-text window.
+    if hasattr(app, '_window_frames'):
+        preview = app._window_frames.tooltip
+        assert preview.isVisible() and preview.source is view.viewport()
+        assert preview.text() == tip
+        preview.dismiss()
+    else:
+        assert QtWidgets.QToolTip.text() == tip
+        QtWidgets.QToolTip.hideText()
     combo.hidePopup()
     combo.setCurrentIndex(warm)
     assert combo.toolTip() == tip

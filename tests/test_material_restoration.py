@@ -65,13 +65,18 @@ def test_unicode_ocio_source_copies_whole_bundle_to_hash_addressed_ascii_path(tm
     assert (config.parent/'Display.cube').read_text()=='first LUT'
 
 
-def test_deep_asset_root_preserves_unique_names_within_native_windows_path_limit(tmp_path):
-    content=tmp_path/'Project/Content'
+def test_deep_asset_root_preserves_unique_names_within_native_windows_path_limit(tmp_path_factory):
+    # Exercise a fixed path budget independent of pytest's per-test folder name.
+    import pytest
+    base=tmp_path_factory.mktemp('ue')
+    content=base/('P' * max(1, 123-len(str(base))))/'Content'
     folder='/Game/Validation/FullScene/A_Scene_It_sMyGO_ParkingLots_01_6b41dcfa/Textures'
     first='T_Bake_field_c55ddf7e716fefae048f7aeb__01_D_v2_b15b2e5b2ef0'
     second=first.replace('__01','__02')
     a=asset_name_for_path(folder,first,content);b=asset_name_for_path(folder,second,content)
-    assert a!=b
+    assert a!=b and len(a)<len(first)
+    with pytest.raises(ValueError,match='输出目录过长'):
+        asset_name_for_path(folder,first,content/('Z'*70))
     assert len(str(content/folder[6:]/(a+'.uasset')))<=240
     assert len(folder+'/'+a)<=144
     assert asset_name_for_path(folder,first,content)==a

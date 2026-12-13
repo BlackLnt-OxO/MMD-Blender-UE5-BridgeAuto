@@ -33,7 +33,7 @@ def test_geometry_choices_are_separate_and_material_apply_does_not_rebuild_mesh(
     assert dialog.geometry_overrides['model']['3']['local']=='include'
     dialog.apply_live()
     assert calls[0][0]=='character_pbr_apply'
-    assert set(calls[0][1]['settings'])=={'character_material_overrides','character_pbr_options'}
+    assert set(calls[0][1]['settings'])=={'character_material_overrides','character_pbr_options','character_skin_color_version'}
     restored=CharacterPBRDialog(snapshot,{'character_geometry_overrides':dialog.geometry_overrides})
     assert restored.geometry_local.currentData()=='include'
     restored.close();dialog.close();parent.close()

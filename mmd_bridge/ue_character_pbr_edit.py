@@ -53,14 +53,23 @@ def apply(command):
             verify_skin_profile(verifier, original)
             record = copy.deepcopy(record)
             previous = record['character_material']['pbr']
+            if command.get('realistic_analysis'):
+                record['realistic_analysis'] = command['realistic_analysis']
             # A single-slot numeric edit keeps the imported scattering style,
             # including pre-option records, independent of the GUI's new default.
             style_settings = dict(settings, character_skin_scattering=previous.get('skin_scattering', 'legacy_v8'))
             style_settings['character_skin_tone'] = previous.get('role_skin_tone', '')
             family = surface_family(previous['type'])
-            if family:
+            from . import realistic
+            if family and previous.get('surface_preset') not in realistic.DEFAULTS:
                 style_settings[f'character_{family}_material'] = previous.get('surface_preset', 'classic')
+            if previous.get('surface_preset') in realistic.DEFAULTS and 'character_realistic' not in settings:
+                style_settings['character_realistic'] = dict(version=1,categories={previous['type']:True},
+                    hosiery_color=previous.get('hosiery_color','auto'))
             updated = plan(record, style_settings, command['model_sha256'], texture_files(command['model']))
+            record.pop('realistic_analysis',None)
+            if updated.get('realistic_analysis',{}).get('reason'):
+                raise ValueError(updated['realistic_analysis']['reason']+'。请重新分析源模型并确认分类和颜色')
             if updated.get('surface_role') == 'lips' and not updated.get('face_parameter_source'):
                 peers = []
                 for material in component.get_materials():

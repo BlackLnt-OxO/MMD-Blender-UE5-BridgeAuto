@@ -11,6 +11,8 @@ class MaterialPresetMappingDialog(W.QDialog):
         self.resize(920, 580)
         self.preset, self.target, self.mapping = preset, target, {}
         layout = W.QVBoxLayout(self)
+        from .desktop_theme import dialog_heading
+        dialog_heading(layout,'材质槽映射','sliders')
         label = W.QLabel(target['label'] + '\n' + target['origin'] + '\n只覆盖下表指定的材质槽，保留网格、骨架和动画。')
         label.setWordWrap(True)
         layout.addWidget(label)

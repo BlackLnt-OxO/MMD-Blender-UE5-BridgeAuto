@@ -271,7 +271,11 @@ def test_poll_and_stop_only_own_render_preserve_import_state(tmp_path, monkeypat
     stopped = []
     monkeypatch.setattr('mmd_bridge.controller.process.terminate_pid', lambda pid, **kwargs: stopped.append(pid))
     controller.stop()
-    assert stopped == [123] and not controller.processes
+    assert stopped == [] and (run/'stop').is_file()
+    assert controller.poll()['state']=='stopping' and controller.processes
+    child.poll = lambda:0
+    assert controller.poll()['state']=='stopped'
+    assert not controller.processes and log.closed
     assert read_json(run / 'result.json')['state'] == 'stopped'
     assert not (controller.job.folder / 'stop').exists()
     assert (controller.job.folder / 'status.json').read_bytes() == before

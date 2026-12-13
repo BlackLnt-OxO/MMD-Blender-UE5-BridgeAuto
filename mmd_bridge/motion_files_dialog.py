@@ -45,6 +45,8 @@ class MotionFilesDialog(W.QDialog):
         self.resize(720, 420)
         self.folder = folder
         layout = W.QVBoxLayout(self)
+        from .desktop_theme import dialog_heading
+        dialog_heading(layout,'补充动作顺序','camera')
         rule = W.QLabel('主动作先加载，再从上到下应用补充动作。\n'
                         '同名骨骼／表情整条轨道以后面的文件为准；未包含的轨道保留。')
         rule.setWordWrap(True)

@@ -21,7 +21,7 @@ def test_legacy_working_file_is_scoped_and_bridge_buttons_keep_their_routes(tmp_
     try:
         assert not window.windowIcon().isNull()
         assert window.windowTitle().startswith('MMDBridgeForUE')
-        files = window.tabs.widget(window.files_tab_index)
+        files = window.tabs.widget(window.environment_tab_index)
         form = files.widget().layout()
         assert not form.isRowVisible(window.working_blend_row)
         window.apply_settings({'working_blend': str(tmp_path/'old.blend')})
@@ -37,7 +37,7 @@ def test_legacy_working_file_is_scoped_and_bridge_buttons_keep_their_routes(tmp_
         window.install_button.click(); window.connect_button.click()
         assert calls == ['install', 'connect']
         window.lock(True)
-        assert window.install_button.isEnabled() and window.connect_button.isEnabled()
+        assert not window.install_button.isEnabled() and window.connect_button.isEnabled()
         window.connect_button.click()
         assert calls == ['install', 'connect', 'connect']
         window.lock(False)
@@ -204,11 +204,14 @@ def test_scene_controls_persist_dispatch_compare_and_legacy_buttons(tmp_path, mo
         assert window.settings().material_conversion_timeout == 120
         window.apply_settings(read_json(preset))
         next(b for b in buttons if b.text() == '素材预检').click()
+        from tests.test_desktop import _drain
+        _drain(window)
         assert not errors  # Default character backend must not block a scene-only preflight.
         captured = []
         monkeypatch.setattr(window.controller, 'start', lambda cfg: (captured.append(cfg), setattr(window.controller, 'job', Job(tmp_path))))
         atomic_json(tmp_path / 'job.json', {'settings': {'character_output_dir': str(tmp_path)}})
         window.scene_button.click()
+        while window.workers: _drain(window)
         assert captured[0].restore_scene_appearance and captured[0].volume_resolution == 128
         assert captured[0].scene_exposure_offset == -.5
         window.lock(False)
@@ -228,9 +231,11 @@ def test_scene_controls_persist_dispatch_compare_and_legacy_buttons(tmp_path, mo
         window.inputs['scene_render_pipeline'].setCurrentIndex(window.inputs['scene_render_pipeline'].findData('path_tracing'))
         assert '路径追踪' in window.ue_reference_button.text()
         window.ue_reference_button.click()
+        _drain(window)
         window.lock(False)
         window.inputs['scene_render_pipeline'].setCurrentIndex(window.inputs['scene_render_pipeline'].findData('lumen'))
         window.ue_reference_button.click()
+        _drain(window)
         window.lock(False)
         assert requests == [('ue', 'path_tracing', 'low'), ('ue', 'lumen', 'low')]
         monkeypatch.setattr(window, 'show_scene_visual', lambda name: captured.append(name))
@@ -293,6 +298,7 @@ def test_reference_dispatch_is_separate_from_import_and_gpu_resume(tmp_path, mon
     controller.stop()
     assert controller.reference_busy()
     atomic_json(controller.mailbox / 'render_response.json', {'id':request['id'],'state':'stopped'})
+    assert controller.poll()['state']=='stopped'
     assert not controller.reference_busy()
 
 
@@ -386,7 +392,7 @@ def test_software_browse_bridge_and_task_buttons_have_effects(tmp_path, monkeypa
             monkeypatch.setattr(W.QFileDialog,'getOpenFileNames',lambda *a:([],''))
             button.click()
             assert window.inputs[key].text()==str(target)
-        for button,key in zip((b for b in buttons if b.text()=='选择目录…' and window.tabs.widget(0).isAncestorOf(b)),('mmdbridge_path','character_output_dir')):
+        for button,key in zip((b for b in buttons if b.text()=='选择目录…' and window.tabs.widget(window.environment_tab_index).isAncestorOf(b)),('mmdbridge_path','character_output_dir')):
             monkeypatch.setattr(W.QFileDialog,'getExistingDirectory',lambda *a:str(tmp_path))
             button.click()
             assert window.inputs[key].text()==str(tmp_path)
@@ -417,7 +423,9 @@ def test_software_browse_bridge_and_task_buttons_have_effects(tmp_path, monkeypa
             button.click()
             assert window.inputs[key].text()=='/Game/Shared/M_Master'
         monkeypatch.setattr(window,'update_bridge_status',lambda:None)
+        from tests.test_desktop import _drain
         click('安装 UE 桥接插件')
+        _drain(window)
         assert (project.parent/'Plugins/MMDBridge/Content/Python/mmd_bridge/ue_appearance.py').is_file()
         assert any(plugin['Name']=='Preserve' for plugin in read_json(project)['Plugins'])
         folder = tmp_path/'job'
@@ -429,12 +437,14 @@ def test_software_browse_bridge_and_task_buttons_have_effects(tmp_path, monkeypa
         atomic_json(folder/'status.json',{'state':'needs_review'})
         window.controller.job=Job(folder)
         click('连接所选项目')
-        assert Path(read_json(folder/'job.json')['settings']['project'])==project
-        assert read_json(folder/'status.json')['state']=='awaiting_ue'
+        _drain(window)
+        assert not read_json(folder/'job.json')['settings']['project']
+        assert read_json(folder/'status.json')['state']=='needs_review'
         monkeypatch.setattr('mmd_bridge.controller.ensure_blender_job_stopped',lambda folder:None)
         monkeypatch.setattr(W.QFileDialog,'getOpenFileName',lambda *a:(str(folder/'job.json'),''))
         window.lock(False)
         click('恢复已有任务')
+        _drain(window)
         assert window.main_flow_locked and read_json(folder/'status.json')['state']=='scene_done', errors
         click('停止任务')
         assert (folder/'stop').is_file() and not window.main_flow_locked
@@ -493,13 +503,20 @@ def test_auxiliary_buttons_operate_on_isolated_files_and_reviewed_cut_frames(tmp
         assert not window.frame_upgrade_original_fps.isEnabled()
         assert not window.frame_upgrade_target_fps.isEnabled()
         mailbox = connection_folder(window.controller.home,project)
-        atomic_json(mailbox/'heartbeat.json',{'project':str(project),'time':__import__('time').time()})
+        from mmd_bridge.bridge_protocol import runtime_hashes
+        from mmd_bridge.core import resource_root
+        atomic_json(mailbox/'heartbeat.json',{'project':str(project),'time':__import__('time').time(),
+                    'code_hashes':runtime_hashes(resource_root()/'mmd_bridge')})
         window.poll_camera_cut()
         assert read_json(mailbox/'camera_cut_request.json')['mode']=='probe'
+        atomic_json(mailbox/'camera_cut_response.json',{'id':read_json(mailbox/'camera_cut_request.json')['id'],
+                                                      'state':'camera_cut_complete'})
         Job(session).status('camera_cut_complete','Probe complete',mode='probe')
         window.poll_camera_cut()
         assert read_json(mailbox/'camera_cut_request.json')['mode']=='detect'
         atomic_json(session/'detect_01.json',{'candidates':[10,20]})
+        atomic_json(mailbox/'camera_cut_response.json',{'id':read_json(mailbox/'camera_cut_request.json')['id'],
+                                                      'state':'camera_cut_complete'})
         Job(session).status('camera_cut_complete','Detect complete',mode='detect')
         window.poll_camera_cut()
         assert window.camera_cut_stage=='review'
@@ -514,8 +531,13 @@ def test_auxiliary_buttons_operate_on_isolated_files_and_reviewed_cut_frames(tmp
         assert request['mode']=='upgrade' and request['cut_frames']==[20]
         assert request['frame_rate_upgrade'] is True
         assert request['original_fps']==30 and request['target_fps']==60
-        click('停止任务')
-        assert read_json(session/'status.json')['state']=='stopped'
+        click('停止镜头操作')
+        assert (session/'stop').is_file()
+        assert window.controller.camera_stopping
+        Job(session).status('stopped','Cancelled')
+        atomic_json(mailbox/'camera_cut_response.json',{'id':request['id'],'state':'stopped'})
+        window.poll_camera_cut()
+        assert window.camera_cut_stage=='stopped'
         assert window.frame_upgrade_original_fps.isEnabled()
         assert window.frame_upgrade_target_fps.isEnabled()
         assert not errors
@@ -546,10 +568,13 @@ def test_comparison_and_viewer_reject_stale_images(tmp_path, monkeypatch):
     monkeypatch.setattr(window,'error',lambda exc:errors.append(str(exc)))
     window.controller.job=Job(tmp_path)
     try:
+        from tests.test_desktop import _drain
         window.show_scene_visual('comparison.png')
+        _drain(window)
         assert errors==['参考帧已更新，请重新生成对照与差分']
         assert not window.findChildren(W.QDialog)
         window.show_scene_visual('ue.png')
+        _drain(window)
         assert errors[-1]=='UE 图片与成功回执不匹配，请等待渲染完成或重新渲染'
         assert not window.findChildren(W.QDialog)
     finally:
