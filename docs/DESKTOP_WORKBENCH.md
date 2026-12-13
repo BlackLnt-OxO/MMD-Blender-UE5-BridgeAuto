@@ -2,7 +2,7 @@
 
 在「角色设置 → 内置PBR角色 → PBR 预设」可选[写实材质套装](REALISTIC_PBR.md)，支持黑白尼龙、身体皮肤、布料、缎面、虹膜、皮革和金属逐类选择及逐槽覆盖。默认方案和旧任务保持原设置。
 
-适用范围为 2026-12-12 起的源码工作台。运行仓库根目录的 `start.cmd`，或使用 `.venv\Scripts\python.exe scripts\desktop_entry.py`。旧版 Windows 包沿用包内界面。
+适用于 v0.4.0 Windows 包和对应源码。完整解压后运行 `MMDBridgeForUE.exe`，开发环境可运行仓库根目录的 `start.cmd`。
 
 ## 第一次连接
 

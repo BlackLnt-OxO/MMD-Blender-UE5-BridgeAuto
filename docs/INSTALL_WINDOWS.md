@@ -4,9 +4,9 @@
 
 ## Windows 发行包
 
-从 [v0.3.1 发布页](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.3.1) 下载 `MMDBridgeForUE-Windows-x64.zip`，完整解压，运行 `MMDBridgeForUE.exe`；对照同批 `SHA256SUMS.txt` 核对压缩包。功能、升级和验证范围见 [更新说明](releases/v0.3.1.md)。
+从 [v0.4.0 发布页](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.4.0) 下载 `MMDBridgeForUE-Windows-x64.zip` 和 `SHA256SUMS.txt`。用 PowerShell 执行 `Get-FileHash .\MMDBridgeForUE-Windows-x64.zip -Algorithm SHA256`，与校验文件对照。完整解压后运行 `MMDBridgeForUE.exe`。
 
-v0.3.1 收录六档几何、UE 材质配置复用、三层 Cel 和 Frame Rate Upgrade。此前 [v0.3.0 公开下载](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.3.0) 保留为旧版本入口；本地打包、推送源码均不会替换该附件。升级请更换完整目录，并重新部署 UE 桥接；已有任务、工程及手工材质仍按各自版本处理。版本关系见 [源码与发行包](PROJECT_STATUS.md#源码与发行包)。
+升级请使用新目录，保存并关闭 UE 工程，再从新版本的「软件与环境」重新部署桥接并重启工程。保留已有任务目录和手工材质。详见 [v0.4.0 更新说明](releases/v0.4.0.md)。历史下载保留 [v0.3.1](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.3.1) 和 [v0.3.0](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.3.0)。
 
 保留 `_internal`、文档和其它配套文件。移动程序时保留整个解压目录，不要从压缩包内直接运行。包内已含桌面 Python／Qt 依赖。程序尚未做代码签名，Windows 可能显示未知发布者提示。
 
@@ -16,15 +16,16 @@ v0.3.1 收录六档几何、UE 材质配置复用、三层 Cel 和 Frame Rate Up
 
 | 用途 | 需要安装 |
 | --- | --- |
-| 默认角色导入、全流程 | [Blender 5.2.x 或 5.3.x](https://www.blender.org/download/)、[UE 5.8.x](https://www.unrealengine.com/download)、上游 [rintrint/mmdbridge Release 配套程序](https://github.com/rintrint/mmdbridge/releases) |
+| 仅导入 PMX 模型 | [Blender 5.2.x 或 5.3.x](https://www.blender.org/download/)、[UE 5.8.x](https://www.unrealengine.com/download) |
+| 带主动作的默认角色流程 | 在上述环境中另装 [rintrint/mmdbridge 配套程序](https://github.com/rintrint/mmdbridge/releases) |
 | Blender 场景、镜头导入 | Blender 5.2.x 或 5.3.x、UE 5.8.x；单独场景转换可直接运行 |
 | PhysicsBakeFix 文件检查与修复 | 本工具即可 |
 | MMD2Unreal 旧通路 | 另需匹配引擎的 MMD2Unreal、KawaiiPhysics，见 [旧流程](LEGACY_FBX.md) |
 | 已弃用 MMM 工具 | 自行安装 MMM 64 位版，见 [旧流程](LEGACY_FBX.md#mmm-物理烘焙) |
 
-现有 v0.3.1 Windows 发行包使用 Blender 5.2 处理角色与场景，角色适配器兼容 4.3。从 v0.1.0 升级时请更换完整发行包。
+Blender 4.3.x 仅保留角色适配入口。从旧版升级时请更换完整发行包。
 
-当前源码同时识别 5.3.x。可直接选用 Steam 安装目录中的 `blender.exe`，便携版也可通过「添加可执行文件」选择。首次选择优先 5.3，已保存的有效路径优先加载。
+可直接选用 Steam 安装目录中的 `blender.exe`，便携版也可通过「添加可执行文件」选择。首次选择优先 5.3，已保存的有效路径优先加载。
 
 模型、动作、场景、外部贴图与模拟缓存自行准备。Blender 使用它自己的 Python、USD、NumPy 和 OCIO，不要往桌面 `.venv` 里安装 `bpy` 代替它。
 
@@ -42,7 +43,7 @@ v0.3.1 收录六档几何、UE 材质配置复用、三层 Cel 和 Frame Rate Up
   ...其余上游配套文件
 ```
 
-在“素材与软件”手动选择目录，或点击 **自动检测**。检测优先检查当前与记忆路径，再搜索常见目录；多份安装可供选择，未检出时手动指定。检测只检查所需文件，不启动上游程序或验证版本兼容性。
+在“软件与环境”手动选择目录，或点击 **自动检测**。检测优先检查当前与记忆路径，再搜索常见目录；多份安装可供选择，未检出时手动指定。检测只检查所需文件，不启动上游程序或验证版本兼容性。
 
 烘焙使用独立 Runtime 副本。运行期间保持 Windows 登录、桌面未锁定。
 
@@ -115,7 +116,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup.ps1 -Dev
 
 `Source.zip` 包含开发约定、接手说明及固定依赖源码，排除本地环境、原生编译产物和缓存；源码克隆与任务资产的恢复范围见 [克隆与开发接手](DEVELOPMENT_HANDOFF.md)。需要隔离构建输出时，可先设置 `MMDBRIDGE_DIST_ROOT` 为新的输出目录，再运行 `scripts/build.py`。
 
-不同版本使用独立输出目录，保留旧包；例如设置 `$env:MMDBRIDGE_DIST_ROOT="$PWD/dist/v0.3.1/app"` 后运行构建。打包检查应同时核对 EXE 文件版本、冻结程序的 `--smoke-test`、随附新模块／母版及两个原生插件的 BuildId，再生成完整目录 ZIP 与 SHA256 校验文件。构建机的 `MMDBRIDGE_HOME` 指向隔离目录，避免用日常配置完成启动检查。
+不同版本使用独立输出目录，保留旧包；例如设置 `$env:MMDBRIDGE_DIST_ROOT="$PWD/dist/v0.4.0/app"` 后运行构建。打包检查应同时核对 EXE 文件版本、冻结程序的 `--smoke-test`、随附新模块／母版及两个原生插件的 BuildId，再生成完整目录 ZIP 与 SHA256 校验文件。构建机的 `MMDBRIDGE_HOME` 指向隔离目录，避免用日常配置完成启动检查。
 
 `desktop_entry.py --smoke-test` 会打开 GUI、检测软件，保存 `smoke.json` 和截图后退出；默认位于 `%LOCALAPPDATA%/MMDBridge`。开发测试可设置 `MMDBRIDGE_HOME` 隔离配置。桌面启动检查只验证启动与资源，不替代真实素材的导入、播放或渲染。
 

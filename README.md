@@ -6,32 +6,32 @@
 
 Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导入和后台渲染。角色、场景与镜头可分别导入，也可一次完成全流程。转换在本地执行，无需在线服务。
 
-**[下载 v0.3.1](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.3.1) · [更新说明](docs/releases/v0.3.1.md) · [快速上手](docs/QUICK_START.md) · [完整文档](docs/README.md) · [反馈问题](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/issues)**
+**[下载 v0.4.0](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/releases/tag/v0.4.0) · [更新说明](docs/releases/v0.4.0.md) · [快速上手](docs/QUICK_START.md) · [完整文档](docs/README.md) · [反馈问题](https://github.com/BlackLnt-OxO/MMD-Blender-UE5-BridgeAuto/issues)**
 
-**v0.3.1** 新增六档几何中的两种头发策略、[UE 材质配置复用](docs/CHARACTER_MATERIAL_PRESETS.md)、[三层内置卡通渲染](docs/BUILTIN_CEL.md)及 **Frame Rate Upgrade**。升帧在单相机内保持跳切前的新增半帧，仅后移指定位置已有的物体键，保留 Add 和备份。旧切分脚本继续兼容，界面使用升帧入口。[版本与验证范围](docs/PROJECT_STATUS.md#源码与发行包)。
+**v0.4.0** 可以只选 PMX 导入带骨架和表情的角色，也可以把静态角色和带动作的角色放进同一个任务。[新版桌面工作台](docs/DESKTOP_WORKBENCH.md) 集中显示素材预检、本次导入范围和任务进度。
 
-当前 `main` 另含[镜头旋转连续性 v2](docs/USAGE.md#镜头升帧frame-rate-upgrade)，支持对已升帧结果执行“仅修复旋转（另存副本）”；此更新尚未重打公开 EXE，已有 Release 附件不随源码推送更新。基础流程仍适用于 v0.3.1 发布包，旧下载包以其包内文档为准。后续开发先看 [当前状态](docs/PROJECT_STATUS.md) 与 [AGENTS.md](AGENTS.md)。
+内置 PBR 增加可选的[写实材质套装](docs/REALISTIC_PBR.md)。[镜头升帧](docs/USAGE.md#镜头升帧frame-rate-upgrade) 支持单独修复旋转并另存副本。升级请完整解压新版，保存并关闭 UE 工程后重新部署桥接。
 
-![素材与软件页面](docs/images/gui-v0.3.0/workspace.png)
+![v0.4.0 工作台的素材与导入页](docs/images/gui-v0.4.0/workspace.png)
 
-*v0.3.0 界面截图，素材路径为示例。[截图说明](docs/images/gui-v0.3.0/README.md)。*
+*v0.4.0 的素材与导入页。部分教程沿用[旧版流程截图](docs/images/gui-v0.3.0/README.md)。*
 
-当前源码使用[新版桌面工作台](docs/DESKTOP_WORKBENCH.md)。请从仓库运行 `start.cmd` 体验。以下发行包步骤和截图仍对应旧界面。
+[版本与验证范围](docs/PROJECT_STATUS.md#源码与发行包) · [开发约定](AGENTS.md) · [上一版更新说明](docs/releases/v0.3.1.md)
 
 ## 快速开始
 
 1. 下载 `MMDBridgeForUE-Windows-x64.zip`，**完整解压**，打开 `MMDBridgeForUE.exe`。普通使用不用另装 Python；不要只复制 EXE。
-2. 发行包使用 **Blender 5.2.x、UE 5.8.x**。当前源码也支持 Blender 5.3.x。导入角色还需要 [rintrint/mmdbridge 的 Release 配套程序](https://github.com/rintrint/mmdbridge/releases)，它与本工具的 UE 桥接插件不同。
-3. 在 **素材与软件** 中选择软件和 `.uproject`。首次使用工程，先保存并关闭 UE，点击 **安装 UE 桥接插件**，重新打开工程，再点 **连接所选项目**。
-4. 按需选择 **PMX 模型、动作 VMD、Blender 场景**。当前源码支持只选 PMX，主动作和补充动作都留空即可按绑定姿势导入。补充动作 VMD（表情、眼神、口型等，可多选）、镜头 VMD 可选。MMDBridge 安装目录支持 **自动检测**；临时中转目录可留空。
-5. 在 **参数** 中确认帧范围和画幅，在左侧 **工作区 → 角色设置** 中确认角色材质。默认使用第二项 **内置PBR角色**；具体要求见 [角色材质](docs/CHARACTER_MATERIALS.md)。
-6. 点击 **走全流程**，在 **任务与日志** 查看进度。完成后到 UE 检查关卡、序列和画面。
+2. 准备 **Blender 5.2.x 或 5.3.x、UE 5.8.x**。需要烘焙角色动作时，另装 [rintrint/mmdbridge 配套程序](https://github.com/rintrint/mmdbridge/releases)。
+3. 在 **软件与环境** 中确认软件路径，用顶部按钮选择 `.uproject`。首次使用或升级时，保存并关闭 UE，点击 **安装 UE 桥接插件**，重新打开工程，再点 **连接所选项目**。
+4. 在 **素材与导入** 选择 PMX、动作 VMD、Blender 场景或镜头 VMD。只导入模型时，把主动作和补充动作都留空。
+5. 在 **导出参数** 中确认帧范围和画幅，在 **角色设置** 中确认材质。默认使用 **内置PBR角色**，具体要求见 [角色材质](docs/CHARACTER_MATERIALS.md)。
+6. 核对底部摘要，点击 **走全流程** 或 **导入角色**，在 **任务与日志** 查看进度。完成后到 UE 检查关卡、序列和画面。
 
 首次建议用短动作、小场景。只导入一项时，直接用底部的 **导入角色／导入场景／导入镜头**，输入要求见 [快速上手](docs/QUICK_START.md)。
 
-源码版素材页首次默认单角色，之后记住上次选择的模式；点击“多角色”后切换为包含全部角色的模型、动作和补充动作配置表，取消后恢复单角色输入。每个角色的补充 VMD 独立排序，同名轨道由最后一个包含它的文件整轨道覆盖，未出现的轨道保留；合并结果存入对应中转任务。表格只显示文件名，悬停可查看完整路径；附加角色配置会保留，但单角色模式不会使用它们。
+素材页首次默认单角色，之后记住上次选择的模式；点击“多角色”后切换为包含全部角色的模型、动作和补充动作配置表，取消后恢复单角色输入。每个角色的补充 VMD 独立排序，同名轨道由最后一个包含它的文件整轨道覆盖，未出现的轨道保留；合并结果存入对应中转任务。表格只显示文件名，悬停可查看完整路径；附加角色配置会保留，但单角色模式不会使用它们。
 
-程序使用独立 MMDBridge 实例依次烘焙；每位角色只执行一次完整帧段烘焙，不再预烘焙 60 帧样本，分别检测骨骼、还原材质并导出，最后合成同一条 UE 序列，共用场景与镜头。各角色输出隔离，成功后自动删除 AVI；Runtime 按来源版本缓存，后续单角色和多角色任务复用，使用期间独占并检查关键文件完整性。连接 UE 项目时会自动启用所需官方插件，已打开的编辑器需要重启才能加载新启用的插件。
+带动作的角色使用独立 MMDBridge 实例依次烘焙，每位角色只执行一次完整帧段烘焙，不再预烘焙 60 帧样本，分别检测骨骼、还原材质并导出，最后合成同一条 UE 序列，共用场景与镜头。各角色输出隔离，成功后自动删除 AVI；Runtime 按来源版本缓存，后续单角色和多角色任务复用，使用期间独占并检查关键文件完整性。连接 UE 项目时会自动启用所需官方插件，已打开的编辑器需要重启才能加载新启用的插件。
 
 已识别的上游 MMDBridge 版本会在 Runtime 副本中自动修正当前线程 CBT Hook 参数；原安装保持不变。适用版本、修复原理和校验方式见 [Runtime Hook 修复说明](docs/mmdbridge_runtime_hook.md)。
 
@@ -43,7 +43,7 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 | Blender 场景 | 导出参考帧的最终几何、修改器与实例，生成 USD 场景，并转换材质、灯光和雾。 |
 | VMD 镜头 | 导入 VMD 镜头，生成可在 UE Sequencer 中编辑的镜头轨道。 |
 | 材质配置与卡通 | 保存 UE 实际手调参数、按槽位复用与撤销；可选三层 Cel、MatCap 和 A／B 配色。 |
-| 镜头升帧与旋转修复 | 检测并复核跳切，保持新增半帧、移动已有键，配置 MRQ Frame Open；当前源码还可对已升帧结果另存旋转修复副本。 |
+| 镜头升帧与旋转修复 | 检测并复核跳切，保持新增半帧、移动已有键，配置 MRQ Frame Open；还可对已升帧结果另存旋转修复副本。 |
 | 参考图与渲染 | 渲染 Blender／UE 参考帧，生成对照与差分；也能关闭编辑器后使用已保存的 MRQ 预设后台输出。 |
 | 任务恢复 | 保存任务、日志和检查点，支持停止后继续处理。 |
 
@@ -73,20 +73,20 @@ Windows 桌面工具，支持角色物理烘焙、USD 场景转换、镜头导�
 
 **Frame Rate Upgrade** 检测跳切并列出候选帧，确认后在序列副本中保持切前半帧，保留单相机和原 Camera Cut；候选帧支持手动增删。已有分镜不自动改动。
 
-当前源码同时检查镜头内部的旋转跨界。已升帧并手调过的结果可先执行 **Probe + Detect**，再点 **仅修复旋转（另存副本）**，保留键时间、帧率、Add 和 MRQ 采样设置；存在圈数歧义或手调曲线冲突时停止并给出诊断。
+升帧时同时检查镜头内部的旋转跨界。已升帧并手调过的结果可先执行 **Probe + Detect**，再点 **仅修复旋转（另存副本）**，保留键时间、帧率、Add 和 MRQ 采样设置；存在圈数歧义或手调曲线冲突时停止并给出诊断。
 
 ![Frame Rate Upgrade 候选帧与确认入口](docs/images/frame-rate-upgrade-20261029.png)
 
-*此图为原升帧入口参考，未展示当前源码新增的旋转修复按钮。*
+*此图为原升帧入口参考，未展示v0.4.0 新增的旋转修复按钮。*
 
 [镜头升帧操作 →](docs/USAGE.md#镜头升帧frame-rate-upgrade) · [物理骨修复 →](docs/USAGE.md#物理骨修复)
 
 ## 环境与兼容
 
 - **Windows x64**；发行包自带桌面 Python／Qt 依赖。
-- 发行包的主流程使用 **Blender 5.2.x + UE 5.8.x**。当前源码也支持 Blender 5.3.x，角色适配器保留 Blender 4.3.x 入口。
+- 主流程使用 **Blender 5.2.x 或 5.3.x + UE 5.8.x**，角色适配器保留 Blender 4.3.x 入口。
 - 发行包包含 **UE 5.8.2 / BuildId 55116800** 的视口与角色插件。引擎 BuildId 不同时，需要为自己的引擎编译相应插件，不用重编 UE。
-- 默认角色流程需要外部 MMDBridge；单独转换 Blender 场景不需要。MMD2Unreal、KawaiiPhysics 和 MMM 只用于各自的旧入口。
+- 带动作的默认角色流程需要外部 MMDBridge。仅导入模型、场景或镜头时可跳过。MMD2Unreal、KawaiiPhysics 和 MMM 只用于各自的旧入口。
 
 跨渲染器差异、模拟迁移和显存限制见 [已知问题](docs/KNOWN_ISSUES.md)。
 
